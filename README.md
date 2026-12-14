@@ -146,7 +146,7 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 - **Arborescence réactive au cache** : quand le lecteur crée le sous-dossier `peaks/` après une première analyse, l'explorateur recharge le listing du dossier concerné (événement `herbier:refresh-dir`) et affiche le nouveau sous-dossier sans intervention.
 - **Correction** : la mémorisation du dernier dossier exploré était aléatoire — le calcul de « ouverture vs fermeture » était fait dans le *updater* de `setState`, que React évalue de façon différée ou anticipée selon le batching. Il est désormais calculé depuis l'état courant du rendu ; chaque dossier déplié est mémorisé de façon fiable (fin du phénomène « c'est le dernier disque qui est retenu »).
 
-### 0.1.1 — Explorateur, niveaux et gain d'écoute (14 décembre 2025)
+### 0.1.1 — Explorateur, niveaux et gain d'écoute (14 décembre 2026)
 
 - **Arborescence explorateur** : le bouton « Ouvrir un dossier » disparaît ; le panneau latéral devient un explorateur du système (racine « Poste de travail », lecteurs via la commande Rust `list_drives`, dossiers dépliables à chargement paresseux via `list_dir` — sous-dossiers et fichiers audio triés, entrées cachées ignorées). Déposer un dossier dans la fenêtre déplie l'arbre vers lui (`is_directory` distingue dossiers et fichiers au dépôt).
 - **Mémoire du dernier dossier exploré** : le dossier le plus récemment déplié (ou le parent du dernier fichier chargé) est conservé dans le stockage local et rouvert au démarrage ; si le dossier a disparu (disque externe retiré…), la mémorisation est effacée.
@@ -156,7 +156,7 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 - **Vu-mètre vertical** : nouveau composant `VuMeter` (canvas, 60 i/s) gradué de −48 à +6 dBFS, segments vert/ambre/rouge, repère 0 dBFS et marqueur de crête avec retention ; il mesure le niveau après le potar. Le potar et le vu-mètre sont groupés verticalement à droite de la fenêtre de preview.
 - Nouveaux composants : `FileTree.tsx`, `VuMeter.tsx` ; `FileList.tsx` recentré sur le dépôt et les métadonnées ; `WaveformPlayer.tsx` réorganisé (preview en deux colonnes).
 
-### 0.1.0 — Souches initiales (14 décembre 2025)
+### 0.1.0 — Souches initiales (14 décembre 2026)
 
 - Mise en place de l'architecture Tauri v2 + React 18 + TypeScript + Tailwind 4 + wavesurfer.js 7.
 - En-tête « L'Herbier sonore », bascule thème sombre doux / clair apaisant.
