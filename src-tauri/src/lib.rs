@@ -78,7 +78,7 @@ fn parse_str_number(value: &serde_json::Value) -> f64 {
 
 #[tauri::command]
 fn probe_audio(path: String) -> Result<AudioMetadata, String> {
-    let v = ffprobe_json(&path)?;
+    let v = run_ffprobe(&path)?;
     let stream = v["streams"].as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
     let format = &v["format"];
     let duration = parse_str_number(&format["duration"])
