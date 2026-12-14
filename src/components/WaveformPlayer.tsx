@@ -4,7 +4,7 @@ import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.e
 import Timeline from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { formatDuration } from '../utils/ucsHelpers';
-import VuMeter from './VuMeter';
+import OutputPanel from './OutputPanel';
 import type { AudioLevels } from '../types';
 
 export interface RegionSelection {
@@ -249,6 +249,19 @@ function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
 }
 
+/** Route la sortie du contexte vers le périphérique choisi (setSinkId). */
+async function applySinkId(ctx: AudioContext, deviceId: string): Promise<string | null> {
+  const sink = (ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
+  if (!sink) return 'changement de sortie non pris en charge par ce moteur';
+  try {
+    await sink.call(ctx, deviceId);
+    return null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return `sortie audio refusée : ${msg}`;
+  }
+}
+
 /** Conteneur de défilement interne de wavesurfer (l'« ascenseur »). */
 function getScrollContainer(ws: WaveSurfer): HTMLElement | null {
   return (
@@ -328,10 +341,14 @@ interface WaveformPlayerProps {
   initialTime?: number;
   /** Relancer la lecture dès que le fichier est prêt (après remontage). */
   autoPlay?: boolean;
+  /** Le remontage répare un graphe cassé : recréer le contexte audio partagé. */
+  repairContext?: boolean;
   /** Le graphe ne rend plus alors que la lecture avance : demander un remontage. */
   onGraphDead?: (time: number) => void;
   onRegionChange: (region: RegionSelection | null) => void;
   registerPlayPause: (fn: (() => void) | null) => void;
+  /** Action « lecture seule » (double-clic dans la liste de fichiers). */
+  registerPlay?: (fn: (() => void) | null) => void;
 }
 
 export default function WaveformPlayer({
@@ -342,9 +359,11 @@ export default function WaveformPlayer({
   levels,
   initialTime = 0,
   autoPlay = false,
+  repairContext = false,
   onGraphDead,
   onRegionChange,
   registerPlayPause,
+  registerPlay,
 }: WaveformPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
@@ -360,13 +379,16 @@ export default function WaveformPlayer({
   const [vZoom, setVZoom] = useState(1);
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const [analysisInfo, setAnalysisInfo] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
   const [monitorDb, setMonitorDb] = useState(() => {
     const v = Number(localStorage.getItem('herbier.monitorDb'));
     return Number.isFinite(v) && v >= -24 && v <= 24 ? v : 0;
   });
   const [analysers, setAnalysers] = useState<AnalyserNode[]>([]);
+  // Périphérique de sortie ('' = périphérique système), routé via setSinkId.
+  const [outputDeviceId, setOutputDeviceId] = useState(() => localStorage.getItem('herbier.outputDevice') ?? '');
+  const outputDeviceIdRef = useRef(outputDeviceId);
+  const [sinkError, setSinkError] = useState<string | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
@@ -387,10 +409,10 @@ export default function WaveformPlayer({
     const colors = readThemeColors();
 
     const setup = async () => {
-      // Remontage de réparation (autoPlay) : le contexte partagé existant est
-      // présumé défaillant — on le ferme et on en recrée un, faute de pouvoir
-      // rattacher l'élément média à un nouveau graphe dans l'ancien.
-      if (autoPlay && sharedAudioContext) {
+      // Remontage de réparation (repairContext) : le contexte partagé existant
+      // est présumé défaillant — on le ferme et on en recrée un, faute de
+      // pouvoir rattacher l'élément média à un nouveau graphe dans l'ancien.
+      if (repairContext && sharedAudioContext) {
         const stale = sharedAudioContext;
         sharedAudioContext = null;
         void stale.close().catch(() => {});
@@ -410,7 +432,6 @@ export default function WaveformPlayer({
       setBusyLabel('Lecture du cache de pics…');
       await nextPaint();
       if (cancelled) return;
-      const cacheT0 = performance.now();
       try {
         // Lecture du cache via asset:// : les octets transitent en flux hors
         // du canal d'événements IPC. Le stat de la source vient de
@@ -426,13 +447,9 @@ export default function WaveformPlayer({
         if (resp.ok) {
           const buf = await resp.arrayBuffer();
           if (buf.byteLength > 18) {
-            const parseT0 = performance.now();
             cached = readReapeaks(buf, stat);
             if (cached) {
               peaksRef.current = cached.channels;
-              const parseMs = Math.max(1, Math.round(performance.now() - parseT0));
-              const transportMs = Math.max(1, Math.round(performance.now() - cacheT0));
-              setAnalysisInfo(`Crêtes : cache lu en ${transportMs} ms (analyse ${parseMs})`);
             }
           }
         }
@@ -472,8 +489,14 @@ export default function WaveformPlayer({
       wsRef.current = ws;
       regionsRef.current = regions;
 
-      // Échelle de temps au-dessus de la forme d'onde (façon règle REAPER) :
-      // le plugin vit dans le conteneur défilant, elle suit zoom et défilement.
+      // Échelle de temps au-dessus de la forme d'onde (façon règle REAPER).
+      // « beforebegin » insère le wrapper du plugin avant .canvases dans le
+      // .wrapper de wavesurfer : le div interne de la règle est en absolute
+      // (top 0), il ancre donc dans le plus proche ancêtre positionné. En
+      // rendant ce wrapper « relative » avec sa hauteur, il devient une bande
+      // en flux de 24 px au-dessus de la vague — pas de recouvrement, et la
+      // règle défile avec le contenu puisqu'elle vit dans le conteneur
+      // défilant (le plugin ne translate jamais une règle externe).
       const timeline = Timeline.create({
         height: 24,
         insertPosition: 'beforebegin',
@@ -481,8 +504,25 @@ export default function WaveformPlayer({
         style: { color: colors.cursor, background: 'var(--bg-elev)' },
       });
       ws.registerPlugin(timeline);
-      timelineElRef.current =
+      const timelineWrapper =
         (timeline as unknown as { timelineWrapper?: HTMLElement }).timelineWrapper ?? null;
+      if (timelineWrapper) {
+        timelineWrapper.style.position = 'relative';
+        timelineWrapper.style.height = '24px';
+        // La partie lue (.progress) et le curseur de lecture (.cursor) sont
+        // des absolus ancrés à top:0 du .wrapper — soit le sommet de la bande
+        // de la règle. On les descend sous la bande pour qu'ils recouvrent
+        // exactement la zone des canvases.
+        const waveZoneOffset = '24px';
+        for (const sel of ['.progress', '.cursor']) {
+          const el = ws.getWrapper().querySelector<HTMLElement>(sel);
+          if (el) {
+            el.style.top = waveZoneOffset;
+            el.style.height = `calc(100% - ${waveZoneOffset})`;
+          }
+        }
+      }
+      timelineElRef.current = timelineWrapper;
 
     // Réveil du contexte audio. Il peut rester suspendu (politique d'autoplay,
     // changement ou débranchement du périphérique de sortie, veille…) : dans
@@ -514,6 +554,7 @@ export default function WaveformPlayer({
       audioCtxRef.current = ctx;
       nodesRef.current = { source, limiter };
       gain.gain.value = dbToGain(monitorDb);
+      void applySinkId(ctx, outputDeviceIdRef.current).then((err) => setSinkError(err));
     } catch {
       // Chaîne WebAudio indisponible : lecture au volume élément normal.
       setAnalysers([]);
@@ -563,7 +604,6 @@ export default function WaveformPlayer({
           setBusyLabel('Calcul des crêtes…');
           await nextPaint();
           if (cancelled) return;
-          const analysisT0 = performance.now();
           const divs = reapeaksDivs(data.sampleRate, data.length);
           const tiers = extractPeakTiers(data, divs);
           // Affichage : crête signée par seau à la résolution la plus fine.
@@ -586,12 +626,6 @@ export default function WaveformPlayer({
                 if (!resp.ok) {
                   throw new Error(`peaks:// POST ${resp.status}`);
                 }
-                // Le dossier peaks vient peut-être d'être créé : l'arbre de
-                // fichiers recharge le listing du dossier concerné.
-                const dir = pathKey.replace(/[\\/][^\\/]+$/, '');
-                if (dir && dir !== pathKey) {
-                  window.dispatchEvent(new CustomEvent('herbier:refresh-dir', { detail: dir }));
-                }
               })
               .catch((err) => {
                 // Cache indisponible : l'analyse restera refaite à chaque lecture.
@@ -601,9 +635,6 @@ export default function WaveformPlayer({
             // Source introuvable au stat : pas de cache, l'affichage reste bon.
           }
           setBusyLabel(null);
-          setAnalysisInfo(
-            `Crêtes : calcul en ${Math.max(1, Math.round(performance.now() - analysisT0))} ms, cache enregistré`,
-          );
         }
         // Vu-mètre : un analyseur par voie (un analyseur seul downmixerait).
         const ctx = audioCtxRef.current;
@@ -649,6 +680,16 @@ export default function WaveformPlayer({
         void ws.play();
       }
     });
+    // Lecture seule : un double-clic sur un fichier déjà chargé ne doit pas
+    // basculer en pause s'il joue déjà.
+    registerPlay?.(() => {
+      if (ws.isPlaying()) return;
+      const region = selectedRegionRef.current;
+      if (loopRef.current && region && ws.getCurrentTime() >= region.end) {
+        ws.setTime(region.start);
+      }
+      void ws.play();
+    });
   };
 
   void setup();
@@ -656,6 +697,7 @@ export default function WaveformPlayer({
   return () => {
     cancelled = true;
     registerPlayPause(null);
+    registerPlay?.(null);
     selectedRegionRef.current = null;
     regionsRef.current = null;
     timelineElRef.current = null;
@@ -668,7 +710,6 @@ export default function WaveformPlayer({
     peaksRef.current = [];
     appliedGainRef.current = 1;
     setBusyLabel(null);
-    setAnalysisInfo(null);
     if (nodesRef.current) {
       nodesRef.current.source.disconnect();
       nodesRef.current.limiter.disconnect();
@@ -702,6 +743,18 @@ export default function WaveformPlayer({
     }
   }, [theme]);
 
+  /**
+   * autoPlay peut arriver après le « ready » (double-clic sur un fichier en
+   * cours de chargement : le premier clic a déjà monté le lecteur, qui n'est
+   * pas remonté au second) — on joue dès que la demande et l'état prêt
+   * coexistent.
+   */
+  useEffect(() => {
+    if (autoPlay && ready && wsRef.current && !wsRef.current.isPlaying()) {
+      void wsRef.current.play().catch(() => {});
+    }
+  }, [autoPlay, ready]);
+
   const clearRegions = () => {
     regionsRef.current?.clearRegions();
     selectedRegionRef.current = null;
@@ -714,6 +767,25 @@ export default function WaveformPlayer({
     }
     localStorage.setItem('herbier.monitorDb', String(monitorDb));
   }, [monitorDb]);
+
+  // Routage de la sortie vers le périphérique choisi (setSinkId), et
+  // persistance du choix entre les sessions.
+  useEffect(() => {
+    outputDeviceIdRef.current = outputDeviceId;
+    localStorage.setItem('herbier.outputDevice', outputDeviceId);
+    const ctx = audioCtxRef.current;
+    if (!ctx) {
+      setSinkError(null);
+      return;
+    }
+    let cancelled = false;
+    void applySinkId(ctx, outputDeviceId).then((err) => {
+      if (!cancelled) setSinkError(err);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [outputDeviceId]);
 
   /**
    * Redessine la forme d'onde avec le gain d'écoute et le zoom vertical
@@ -907,7 +979,6 @@ export default function WaveformPlayer({
     };
   }, [onGraphDead]);
 
-  const formatDb = (db: number) => (db > 0 ? `+${db.toFixed(1)}` : db.toFixed(1));
 
   return (
     <section className="flex gap-4 p-4 panel">
@@ -987,11 +1058,6 @@ export default function WaveformPlayer({
             </div>
           )}
         </div>
-        {analysisInfo && (
-          <p className="text-xs tabular-nums" style={{ color: 'var(--text-soft)' }}>
-            {analysisInfo}
-          </p>
-        )}
         <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
           Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
           la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
@@ -1003,33 +1069,15 @@ export default function WaveformPlayer({
         className="flex flex-col items-center gap-2 shrink-0 py-1"
         style={{ borderLeft: '1px solid var(--border)', paddingLeft: 16 }}
       >
-        <div className="flex items-center gap-3">
-          <VuMeter analysers={analysers} theme={theme} />
-          <div className="flex flex-col items-center gap-2">
-            <span
-              className="label"
-              style={{ writingMode: 'vertical-rl', margin: 0, letterSpacing: '0.08em' }}
-            >
-              Volume
-            </span>
-            <input
-              type="range"
-              min={-24}
-              max={24}
-              step={0.5}
-              value={monitorDb}
-              onChange={(e) => setMonitorDb(Number(e.target.value))}
-              title="Gain d’écoute de l’application, indépendant du volume système"
-              style={{ writingMode: 'vertical-lr', direction: 'rtl', width: 24, height: 180 }}
-            />
-            <span
-              className="text-xs tabular-nums"
-              style={{ color: monitorDb > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}
-            >
-              {formatDb(monitorDb)}
-            </span>
-          </div>
-        </div>
+        <OutputPanel
+          analysers={analysers}
+          theme={theme}
+          monitorDb={monitorDb}
+          onMonitorChange={setMonitorDb}
+          outputDeviceId={outputDeviceId}
+          onOutputDeviceChange={setOutputDeviceId}
+          sinkError={sinkError}
+        />
         <div className="text-xs leading-relaxed text-center" style={{ color: 'var(--text-soft)' }}>
           <div>
             <span style={{ color: 'var(--text-faint)' }}>Peak </span>

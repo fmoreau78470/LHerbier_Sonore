@@ -1,24 +1,163 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import FileTree from './FileTree';
-import type { AudioMetadata, FileEntry } from '../types';
-import { formatDuration } from '../utils/ucsHelpers';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import type { FileEntry } from '../types';
 
 const AUDIO_EXTENSIONS = new Set(['wav', 'flac', 'mp3', 'aiff', 'aif', 'aifc', 'ogg', 'm4a']);
 
-interface FileListProps {
-  selectedPath: string | null;
-  metadata: AudioMetadata | null;
-  onSelect: (file: FileEntry) => void;
-  onFilesDropped: (paths: string[]) => void;
+const ROOTS_KEY = 'herbier.roots';
+const EXTRA_FILES_KEY = 'herbier.extraFiles';
+
+/** Liste de chaînes mémorisée dans le stockage local (tolérante aux erreurs). */
+function loadSavedStrings(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    const value = raw ? JSON.parse(raw) : [];
+    return Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
-export default function FileList({ selectedPath, metadata, onSelect, onFilesDropped }: FileListProps) {
-  const [revealPath, setRevealPath] = useState<string | null>(null);
+/** Nom de fichier d'un chemin (séparateurs Windows et POSIX acceptés). */
+function baseName(path: string): string {
+  return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? path;
+}
+
+/** Dossier contenant le fichier (chemin complet, sans nom de fichier). */
+function fileDir(path: string): string {
+  const dir = path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '');
+  return dir || path;
+}
+
+/** Fusion sans doublon (chemin insensible à la casse) et tri par chemin. */
+function mergeFiles(lists: FileEntry[][]): FileEntry[] {
+  const seen = new Set<string>();
+  const out: FileEntry[] = [];
+  for (const list of lists) {
+    for (const file of list) {
+      const key = file.path.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(file);
+    }
+  }
+  out.sort((a, b) => a.path.toLowerCase().localeCompare(b.path.toLowerCase()));
+  return out;
+}
+
+/** Ajoute des chemins à une liste sans doublon, ordre conservé. */
+function mergePaths(current: string[], added: string[]): string[] {
+  const next = [...current];
+  for (const p of added) {
+    if (!next.some((r) => r.toLowerCase() === p.toLowerCase())) next.push(p);
+  }
+  return next;
+}
+
+interface FileListProps {
+  selectedPath: string | null;
+  /** play : double-clic — charger le fichier et lancer la lecture. */
+  onSelect: (file: FileEntry, play?: boolean) => void;
+}
+
+export default function FileList({ selectedPath, onSelect }: FileListProps) {
+  // Dossiers déposés (mémorisés, re-balayés au démarrage) et fichiers audio
+  // isolés déposés en direct (mémorisés tels quels).
+  const [roots, setRoots] = useState<string[]>(() => loadSavedStrings(ROOTS_KEY));
+  const [extraFiles, setExtraFiles] = useState<FileEntry[]>(() =>
+    loadSavedStrings(EXTRA_FILES_KEY).map((path) => ({ name: baseName(path), path })),
+  );
+  /** Résultat du dernier balayage des dossiers mémorisés. */
+  const [scanned, setScanned] = useState<FileEntry[]>([]);
+  const [scanning, setScanning] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
 
+  const files = useMemo(() => mergeFiles([scanned, extraFiles]), [scanned, extraFiles]);
+
+  // La liste étant triée par chemin, les groupes de dossiers sont contigus :
+  // un nouvel en-tête dès que le dossier parent change.
+  const groups = useMemo(() => {
+    const out: { dir: string; files: FileEntry[] }[] = [];
+    for (const file of files) {
+      const dir = fileDir(file.path);
+      const last = out[out.length - 1];
+      if (last && last.dir.toLowerCase() === dir.toLowerCase()) last.files.push(file);
+      else out.push({ dir, files: [file] });
+    }
+    return out;
+  }, [files]);
+
+  const scanRoots = useCallback(async (dirs: string[]) => {
+    setScanning(true);
+    setError(null);
+    try {
+      const found = dirs.length > 0 ? await invoke<FileEntry[]>('scan_files', { roots: dirs }) : [];
+      setScanned(found);
+    } catch (err) {
+      setError(`Balayage impossible : ${String(err)}`);
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
+  // Au démarrage, re-balayer les dossiers mémorisés (liste à jour : fichiers
+  // apparus, déplacés ou supprimés depuis la session précédente).
+  useEffect(() => {
+    const saved = loadSavedStrings(ROOTS_KEY);
+    if (saved.length > 0) void scanRoots(saved);
+  }, [scanRoots]);
+
+  /** Ajoute des dossiers à la zone (dédupe), mémorise et re-balaye. */
+  const addRoots = (dirs: string[]) => {
+    const next = mergePaths(roots, dirs);
+    setRoots(next);
+    localStorage.setItem(ROOTS_KEY, JSON.stringify(next));
+    void scanRoots(next);
+  };
+
+  /** Retire un dossier mémorisé et re-balaye les restants. */
+  const removeRoot = (root: string) => {
+    const next = roots.filter((r) => r !== root);
+    setRoots(next);
+    localStorage.setItem(ROOTS_KEY, JSON.stringify(next));
+    void scanRoots(next);
+  };
+
+  /** Ajoute des fichiers audio isolés (dépôt direct), mémorisés. */
+  const addFiles = (paths: string[]) => {
+    const entries: FileEntry[] = paths.map((path) => ({ name: baseName(path), path }));
+    const next = mergeFiles([extraFiles, entries]);
+    setExtraFiles(next);
+    localStorage.setItem(
+      EXTRA_FILES_KEY,
+      JSON.stringify(next.map((f) => f.path)),
+    );
+  };
+
+  /** Sélection de dossiers via l'explorateur système (clic sur la zone). */
+  const pickRoots = async () => {
+    const picked = await openDialog({ directory: true, multiple: true });
+    if (!picked) return;
+    const dirs = (Array.isArray(picked) ? picked : [picked]).filter(
+      (p): p is string => typeof p === 'string',
+    );
+    if (dirs.length > 0) addRoots(dirs);
+  };
+
+  const clearAll = () => {
+    setRoots([]);
+    setScanned([]);
+    setExtraFiles([]);
+    localStorage.removeItem(ROOTS_KEY);
+    localStorage.removeItem(EXTRA_FILES_KEY);
+  };
+
+  // Dépôt n'importe où dans la fenêtre : les dossiers alimentent la zone de
+  // balayage, les fichiers audio vont directement dans la liste.
   useEffect(() => {
     let cancelled = false;
     getCurrentWebview()
@@ -42,8 +181,8 @@ export default function FileList({ selectedPath, metadata, onSelect, onFilesDrop
               // chemin non accessible : ignoré
             }
           }
-          if (dirs.length > 0) setRevealPath(dirs[0]);
-          if (audio.length > 0) onFilesDropped(audio);
+          if (dirs.length > 0) addRoots(dirs);
+          if (audio.length > 0) addFiles(audio);
         }
       })
       .then((unlisten) => {
@@ -54,44 +193,134 @@ export default function FileList({ selectedPath, metadata, onSelect, onFilesDrop
       cancelled = true;
       unlistenRef.current?.();
     };
-  }, [onFilesDropped]);
+    // Handlers et état courants du rendu (pas de calcul différé).
+  });
+
+  const renderFile = (file: FileEntry) => {
+    const isSel = file.path === selectedPath;
+    // Extension rendue à part, en couleur atténuée, pour la lisibilité.
+    const dot = file.name.lastIndexOf('.');
+    const base = dot > 0 ? file.name.slice(0, dot) : file.name;
+    const ext = dot > 0 ? file.name.slice(dot) : '';
+    return (
+      <li key={file.path}>
+        <button
+          className="w-full text-left px-2 py-1 rounded-md text-sm"
+          style={{
+            paddingLeft: 20,
+            background: isSel ? 'var(--accent-soft)' : 'transparent',
+            color: isSel ? 'var(--accent-strong)' : 'var(--text)',
+          }}
+          title={`${file.path} — double-clic : lecture`}
+          onClick={() => onSelect(file)}
+          onDoubleClick={() => onSelect(file, true)}
+        >
+          <span className="block truncate">
+            {base}
+            {ext && <span style={{ color: isSel ? undefined : 'var(--text-faint)' }}>{ext}</span>}
+          </span>
+        </button>
+      </li>
+    );
+  };
 
   return (
-    <aside
-      className="flex flex-col gap-3 w-72 shrink-0 p-3 overflow-y-auto panel"
-      style={dragOver ? { borderColor: 'var(--accent)' } : undefined}
-    >
-      <div>
-        <span className="label">Arborescence</span>
-        <p className="mb-2 text-xs leading-relaxed" style={{ color: 'var(--text-faint)' }}>
-          Parcourez vos disques, ou glissez-déposez un dossier ou des fichiers audio (WAV, FLAC,
-          MP3, AIFF) n’importe où dans cette fenêtre.
-        </p>
+    <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
+      <div className="flex items-baseline justify-between">
+        <span className="label">Fichiers</span>
+        {files.length > 0 && (
+          <span className="text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
+            {files.length}
+          </span>
+        )}
       </div>
 
-      <FileTree
-        selectedPath={selectedPath}
-        revealPath={revealPath}
-        onSelect={onSelect}
-      />
+      <button
+        type="button"
+        className="px-3 py-3 rounded-lg text-xs leading-relaxed text-center w-full"
+        style={{
+          border: `1.5px dashed ${dragOver ? 'var(--accent-strong)' : 'var(--border)'}`,
+          color: dragOver ? 'var(--accent-strong)' : 'var(--text-faint)',
+          transition: 'border-color 0.15s ease, color 0.15s ease',
+        }}
+        title="Choisir des dossiers à balayer"
+        onClick={() => void pickRoots()}
+      >
+        {dragOver
+          ? 'Déposez pour ajouter au balayage'
+          : 'Cliquez pour choisir un ou plusieurs dossiers, ou glissez-les ici (WAV, FLAC, MP3, AIFF, OGG, M4A) — tout le contenu est balayé et listé.'}
+      </button>
 
-      {metadata && (
-        <div className="mt-auto pt-3" style={{ borderTop: '1px solid var(--border)' }}>
-          <span className="label">Métadonnées techniques</span>
-          <dl className="text-xs grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-            <dt style={{ color: 'var(--text-faint)' }}>Durée</dt>
-            <dd>{formatDuration(metadata.durationSec)}</dd>
-            <dt style={{ color: 'var(--text-faint)' }}>Échantillonnage</dt>
-            <dd>{(metadata.sampleRate / 1000).toFixed(1)} kHz</dd>
-            <dt style={{ color: 'var(--text-faint)' }}>Profondeur</dt>
-            <dd>{metadata.bitsPerSample > 0 ? `${metadata.bitsPerSample} bits` : '—'}</dd>
-            <dt style={{ color: 'var(--text-faint)' }}>Canaux</dt>
-            <dd>{metadata.channels === 1 ? 'Mono' : metadata.channels === 2 ? 'Stéréo' : metadata.channels}</dd>
-            <dt style={{ color: 'var(--text-faint)' }}>Format</dt>
-            <dd className="uppercase">{metadata.format}</dd>
-          </dl>
+      {scanning && (
+        <p className="text-xs" style={{ color: 'var(--text-soft)' }}>
+          Balayage des dossiers…
+        </p>
+      )}
+      {error && (
+        <p className="text-xs" style={{ color: 'var(--danger)' }}>
+          {error}
+        </p>
+      )}
+
+      {roots.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {roots.map((root) => (
+            <span
+              key={root}
+              className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs"
+              style={{ background: 'var(--bg-elev)', color: 'var(--text-soft)' }}
+              title={root}
+            >
+              <span className="max-w-[10rem] truncate">{baseName(root) || root}</span>
+              <button
+                type="button"
+                className="px-1 rounded-full"
+                style={{ color: 'var(--text-faint)' }}
+                title="Retirer ce dossier du balayage"
+                onClick={() => removeRoot(root)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            className="text-xs px-1.5 py-0.5 rounded-full"
+            style={{ color: 'var(--text-faint)' }}
+            title="Vider la liste des fichiers"
+            onClick={clearAll}
+          >
+            Tout effacer
+          </button>
         </div>
       )}
+
+      <ul className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto">
+        {groups.map((group) => (
+          <Fragment key={group.dir.toLowerCase()}>
+            <li
+              className="sticky top-0 z-10 flex items-baseline gap-2 px-2 pt-1.5 pb-1 text-xs truncate"
+              style={{
+                background: 'var(--bg-elev)',
+                color: 'var(--text-soft)',
+                borderBottom: '1px solid var(--border)',
+              }}
+              title={group.dir}
+            >
+              <span className="truncate">{baseName(group.dir) || group.dir}</span>
+              <span className="tabular-nums" style={{ color: 'var(--text-faint)' }}>
+                {group.files.length}
+              </span>
+            </li>
+            {group.files.map(renderFile)}
+          </Fragment>
+        ))}
+        {!scanning && files.length === 0 && roots.length > 0 && (
+          <li className="px-2 py-1 text-xs" style={{ color: 'var(--text-faint)' }}>
+            Aucun fichier audio trouvé dans les dossiers déposés.
+          </li>
+        )}
+      </ul>
     </aside>
   );
 }

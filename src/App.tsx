@@ -5,6 +5,7 @@ import FileList from './components/FileList';
 import WaveformPlayer, { type RegionSelection } from './components/WaveformPlayer';
 import CatalogPanel from './components/CatalogPanel';
 import type { AudioLevels, AudioMetadata, FileEntry } from './types';
+import { formatDuration } from './utils/ucsHelpers';
 
 type Theme = 'dark' | 'light';
 
@@ -23,8 +24,10 @@ export default function App() {
   /** Remontage du lecteur pour reconstruire le graphe audio (son muet). */
   const [playerEpoch, setPlayerEpoch] = useState(0);
   /** Position et état de lecture à restaurer après un remontage. */
-  const [resumePlayback, setResumePlayback] = useState<{ time: number; play: boolean } | null>(null);
+  const [resumePlayback, setResumePlayback] = useState<{ time: number; play: boolean; repair?: boolean } | null>(null);
   const playPauseRef = useRef<(() => void) | null>(null);
+  /** Action « lecture seule » du lecteur (double-clic dans la liste). */
+  const playRef = useRef<(() => void) | null>(null);
   /** Tentatives de réparation du graphe audio déjà effectuées. */
   const recoveryCountRef = useRef(0);
 
@@ -33,12 +36,12 @@ export default function App() {
     localStorage.setItem('herbier.theme', theme);
   }, [theme]);
 
-  const loadFile = useCallback(async (path: string) => {
+  const loadFile = useCallback(async (path: string, play = false) => {
     setLoadError(null);
     setRegion(null);
     setMetadata(null);
     setLevels(null);
-    setResumePlayback(null);
+    setResumePlayback(play ? { time: 0, play: true } : null);
     recoveryCountRef.current = 0;
     const ext = path.split('.').pop()?.toLowerCase() ?? '';
     // Mesure des niveaux en tâche de fond : ne bloque jamais l'écoute.
@@ -91,21 +94,27 @@ export default function App() {
       return;
     }
     recoveryCountRef.current += 1;
-    setResumePlayback({ time, play: true });
+    setResumePlayback({ time, play: true, repair: true });
     setPlayerEpoch((e) => e + 1);
   }, []);
 
-  const onSelectFile = useCallback((file: FileEntry) => void loadFile(file.path), [loadFile]);
-  const onFilesDropped = useCallback(
-    (paths: string[]) => {
-      const first = paths[0];
-      if (first) void loadFile(first);
+  const onSelectFile = useCallback(
+    (file: FileEntry, play?: boolean) => {
+      if (play && metadata?.filePath === file.path) {
+        // Déjà chargé : lecture seule (sans recharger, sans bascule pause).
+        playRef.current?.();
+        return;
+      }
+      void loadFile(file.path, play === true);
     },
-    [loadFile],
+    [loadFile, metadata],
   );
 
   const registerPlayPause = useCallback((fn: (() => void) | null) => {
     playPauseRef.current = fn;
+  }, []);
+  const registerPlay = useCallback((fn: (() => void) | null) => {
+    playRef.current = fn;
   }, []);
 
   useEffect(() => {
@@ -132,19 +141,49 @@ export default function App() {
       <div className="flex flex-1 min-h-0 gap-3 p-3">
         <FileList
           selectedPath={metadata?.filePath ?? null}
-          metadata={metadata}
           onSelect={onSelectFile}
-          onFilesDropped={onFilesDropped}
         />
         <main className="flex-1 min-w-0 flex flex-col gap-3">
           {metadata && (
-            <div className="px-4 py-2 panel text-sm">
-              <span className="font-medium">{metadata.fileName}</span>
-              {loadError && (
-                <span className="ml-3" style={{ color: 'var(--danger)' }}>
-                  {loadError}
-                </span>
-              )}
+            <div className="px-4 py-2 panel text-sm flex flex-col gap-1">
+              <div className="flex items-baseline gap-3 flex-wrap">
+                <span className="font-medium">{metadata.fileName}</span>
+                {loadError && (
+                  <span className="ml-auto" style={{ color: 'var(--danger)' }}>
+                    {loadError}
+                  </span>
+                )}
+              </div>
+              <dl className="text-xs flex flex-wrap gap-x-5 gap-y-1 m-0">
+                <div className="flex gap-1.5">
+                  <dt style={{ color: 'var(--text-faint)' }}>Durée</dt>
+                  <dd className="tabular-nums">{formatDuration(metadata.durationSec)}</dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt style={{ color: 'var(--text-faint)' }}>Échantillonnage</dt>
+                  <dd className="tabular-nums">{(metadata.sampleRate / 1000).toFixed(1)} kHz</dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt style={{ color: 'var(--text-faint)' }}>Profondeur</dt>
+                  <dd className="tabular-nums">
+                    {metadata.bitsPerSample > 0 ? `${metadata.bitsPerSample} bits` : '—'}
+                  </dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt style={{ color: 'var(--text-faint)' }}>Canaux</dt>
+                  <dd>
+                    {metadata.channels === 1
+                      ? 'Mono'
+                      : metadata.channels === 2
+                        ? 'Stéréo'
+                        : metadata.channels}
+                  </dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt style={{ color: 'var(--text-faint)' }}>Format</dt>
+                  <dd className="uppercase">{metadata.format}</dd>
+                </div>
+              </dl>
             </div>
           )}
           {!metadata && loadError && (
@@ -159,12 +198,14 @@ export default function App() {
               sourcePath={sourcePath}
               initialTime={resumePlayback?.time ?? 0}
               autoPlay={resumePlayback?.play ?? false}
+              repairContext={resumePlayback?.repair ?? false}
               onGraphDead={onGraphDead}
               loopRegion
               theme={theme}
               levels={levels}
               onRegionChange={setRegion}
               registerPlayPause={registerPlayPause}
+              registerPlay={registerPlay}
             />
           ) : (
             <div

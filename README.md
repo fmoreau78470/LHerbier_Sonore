@@ -29,10 +29,9 @@ LHerbier_Sonore/
 │   ├── types.ts
 │   ├── components/
 │   │   ├── Header.tsx          # En-tête « L'Herbier sonore » + bascule de thème
-│   │   ├── FileList.tsx        # Glisser-déposer (dossiers et fichiers), métadonnées et niveaux
-│   │   ├── FileTree.tsx        # Arborescence explorateur (disques → dossiers), dernier dossier mémorisé
-│   │   ├── VuMeter.tsx         # Vu-mètre vertical du niveau d'écoute (canvas)
-│   │   ├── WaveformPlayer.tsx  # Forme d'onde, régions, boucle, zoom, gain d'écoute + vu-mètre
+│   │   ├── FileList.tsx        # Dossiers mémorisés (re-balayés au démarrage) + fichiers isolés, glisser-déposer
+│   │   ├── OutputPanel.tsx     # Panneau de sortie : choix du périphérique, vu-mètre, potard LEVEL
+│   │   ├── WaveformPlayer.tsx  # Forme d'onde, timeline, régions, boucle, zoom, gain d'écoute
 │   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom
 │   ├── utils/
 │   │   └── ucsHelpers.ts       # Recherche sans accents, mots clés, FXName, nom UCS
@@ -44,19 +43,20 @@ LHerbier_Sonore/
     ├── capabilities/default.json
     └── src/
         ├── main.rs
-        └── lib.rs              # Commandes : probe_audio, prepare_preview, list_dir,
-                                # is_directory, list_drives, measure_levels,
-                                # source_stat, export_region (FFmpeg)
+        └── lib.rs              # Commandes : probe_audio, prepare_preview, is_directory,
+                                # scan_files, measure_levels, source_stat,
+                                # list_output_devices, export_region (FFmpeg)
                                 # + protocole peaks:// (cache ReaPeaks)
 ```
 
-## Fonctionnalités (v0.1.2)
+## Fonctionnalités (v0.1.3)
 
 - **Cache de pics instantané (façon REAPER)** : à la première analyse, les crêtes de chaque fichier audio sont écrites au format ReaPeaks de REAPER dans `peaks/<fichier>.reapeaks`, **à côté de la source** — le cache est donc partagé avec REAPER, qui le lit et l'exploite tel quel. Aux lectures suivantes, la forme d'onde s'affiche **instantanément**, sans décodage (transport via les protocoles `asset://`/`peaks://`, écriture atomique). Le cache est invalidé automatiquement si la source change (date de modification ou taille).
-- **Explorateur de fichiers** : le panneau latéral est une arborescence complète façon Explorateur Windows / Finder — racine « Poste de travail », disques puis dossiers dépliables avec chargement paresseux dossier par dossier ; seuls les fichiers audio (WAV, FLAC, MP3, AIFF, OGG) sont listés. Le **dernier dossier exploré est mémorisé** et rouvert au démarrage (oublié automatiquement si le disque a disparu).
-- **Import et écoute** : glisser-déposer d'un **dossier** (déplie l'arborescence vers lui) ou de fichiers audio ; sélection dans l'arbre ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec Espace (lecture/pause, inopérante dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
-- **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés dans la zone vu-mètre/potar de la preview.
-- **Gain d'écoute** : potentiomètre vertical unique de −24 à +24 dB dans la fenêtre de preview, appliqué dans une chaîne WebAudio dédiée (indépendant du volume du périphérique système) ; il **amplifie** au-delà de l'unité. La **forme d'onde suit le potar** (crêtes remises à l'échelle, zone écrêtée affichée à pleine amplitude) et un **vu-mètre à une barre par voie** (−48 à +6 dBFS, marqueur de crête) visualise le niveau écouté. Un limiteur en bout de chaîne protège de l'écrêtage dur.
+- **Bibliothèque par dossiers mémorisés** : déposez (ou ouvrez) un ou plusieurs dossiers — ils sont mémorisés et **re-balayés au démarrage** (commande `scan_files`, sous-dossiers inclus, fichiers audio uniquement) ; les fichiers isolés déposés en direct sont mémorisés tels quels. La liste, groupée par dossier, persiste d'une session à l'autre.
+- **Import et écoute** : glisser-déposer de dossiers et de fichiers audio ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec **timeline au-dessus** (plugin timeline de wavesurfer, zone jouée et curseur alignés sur la bande), Espace (lecture/pause, inopérant dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
+- **Panneau de sortie matériel** : au-dessus du vu-mètre, un bandeau cliquable affiche le **périphérique de sortie en cours** et ouvre un menu à la REAPER (« Périphérique audio ») listant le périphérique système et toutes les sorties Windows avec leurs **noms système** et leur nombre de voies (`(1-2 out)`), coche sur la sortie active. Le routage passe par `setSinkId` (WebAudio) ; le choix est mémorisé et réappliqué à chaque chargement, les erreurs de routage s'affichent sous le bandeau. Côté Rust, `list_output_devices` (cpal) fournit les noms système ; l'app pré-accorde la permission média dans le profil WebView2 pour que Chromium expose les deviceIds même sans microphone sur la machine.
+- **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés sous le panneau de sortie.
+- **Gain d'écoute (potard LEVEL)** : potentiomètre rotatif (SVG) de −∞ à +24 dB — glisser vertical (Maj = pas fin), molette, double-clic = 0 dB — appliqué dans une chaîne WebAudio dédiée (indépendant du volume du périphérique système) ; il **amplifie** au-delà de l'unité. La **forme d'onde suit le potard** (crêtes remises à l'échelle, zone écrêtée affichée à pleine amplitude) et un **vu-mètre à une barre par voie** (−48 à +6 dBFS, graduation dB, marqueur de crête) visualise le niveau écouté. Un limiteur en bout de chaîne protège de l'écrêtage dur.
 - **Voies multiples** : autant de formes d'onde et de barres de vu-mètre que la source en comporte (stéréo = 2 formes d'onde empilées + vu-mètre double ; mono = 1 + 1).
 - **Découpage** : régions tracées et ajustables sur la forme d'onde, micro-fondu d'entrée/sortie paramétrable (5 ms par défaut).
 - **Normalisation à l'export** : Aucune, **Peak** (mesure `volumedetect` puis gain vers la cible dBFS) ou **LUFS** (`loudnorm`, cible -14 / -23 LUFS). Export WAV 24 bits vers un dossier choisi.
@@ -138,6 +138,15 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.3 — Panneau de sortie, timeline et bibliothèque mémorisée (14 décembre 2026)
+
+- **Panneau de sortie matériel** (`OutputPanel.tsx`, remplace `VuMeter.tsx`) : bandeau cliquable affichant le périphérique de sortie en cours (suffixe de pilote retiré, nom complet en info-bulle) et ouvrant un menu à la REAPER — entrée « Périphérique système » puis toutes les sorties Windows avec nom système (via la commande Rust `list_output_devices`, cpal) et voies `(1-N out)`, coche sur la sortie active. Routage réel du son via `AudioContext.setSinkId`, choix mémorisé (`herbier.outputDevice`) et réappliqué à chaque création du contexte, erreurs affichées sous le bandeau.
+- **Autorisation média sans invite, même sans microphone** : WebView2 masque les deviceIds des sorties tant qu'aucune permission micro n'est accordée à l'origine, et sur une machine sans périphérique d'entrée Chromium ne déclenche jamais la demande. L'app écrit donc l'exception `media_stream_mic = allow` (origines de dev et de production) dans les préférences du profil WebView2 avant la création de la webview, et conserve un handler `on_permission_request` côté Rust. Les noms système sont appariés par index aux deviceIds de `enumerateDevices` (entrées virtuelles « default »/« communications » écartées).
+- **Vu-mètre et potard repensés** : barres segmentées par voie avec graduation dB étiquetée (0 à −48, tirets sur chaque barre), et potard rotatif LEVEL (SVG, −∞ à +24 dB, glisser vertical 1,2 dB/px ou 0,25 avec Maj, molette, double-clic = 0) à la place de l'ancien slider.
+- **Timeline au-dessus de la forme d'onde** : le plugin timeline de wavesurfer est inséré en bande dans le flux (24 px) et la zone jouée ainsi que le curseur sont décalés d'autant — la progression reste alignée avec la vague et suit le défilement horizontal.
+- **Bibliothèque par dossiers mémorisés** : l'arborescence explorateur (`FileTree.tsx`, commandes `list_dir`/`list_drives`) laisse place à une liste plate groupée par dossier — dossiers déposés mémorisés et re-balayés au démarrage (`scan_files`, sous-dossiers inclus), fichiers isolés mémorisés tels quels, persistance locale (`herbier.roots`, `herbier.extraFiles`).
+- Divers : suppression de la ligne d'information de debug sous la forme d'onde (les libellés « Lecture du cache de pics… » / « Calcul des crêtes… » de l'overlay sont conservés).
 
 ### 0.1.2 — Cache de pics partagé avec REAPER, réactivité et fiabilité (14 décembre 2026)
 

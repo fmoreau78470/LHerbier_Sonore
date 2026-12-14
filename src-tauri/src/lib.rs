@@ -4,8 +4,9 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{Method, Request, Response, StatusCode};
 use percent_encoding::percent_decode_str;
+use cpal::traits::{DeviceTrait, HostTrait};
 
-const AUDIO_EXTENSIONS: [&str; 7] = ["wav", "flac", "mp3", "aiff", "aif", "aifc", "ogg"];
+const AUDIO_EXTENSIONS: [&str; 8] = ["wav", "flac", "mp3", "aiff", "aif", "aifc", "ogg", "m4a"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,45 +167,72 @@ fn prepare_preview_impl(path: String) -> Result<PreviewResult, String> {
 }
 
 #[tauri::command]
-fn list_dir(dir: String) -> Result<DirListing, String> {
-    let read_dir = std::fs::read_dir(&dir).map_err(|e| format!("dossier illisible : {e}"))?;
-    let mut folders = Vec::new();
-    let mut files = Vec::new();
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if name.starts_with('.') {
-            continue;
-        }
-        if path.is_dir() {
-            folders.push(FolderEntry {
-                name,
-                path: path.to_string_lossy().to_string(),
-            });
-        } else {
-            let ext = path
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-                files.push(FileEntry {
-                    name,
-                    path: path.to_string_lossy().to_string(),
-                });
-            }
-        }
-    }
-    folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(DirListing { folders, files })
-}
-
-#[tauri::command]
 fn is_directory(path: String) -> bool {
     Path::new(&path).is_dir()
+}
+
+/// Balayage récursif des dossiers déposés : renvoie tous les fichiers audio
+/// importables (extensions AUDIO_EXTENSIONS), dédoublonnés et triés par
+/// chemin. Les dossiers cachés (préfixe « . ») et les caches de pics
+/// (« peaks ») sont ignorés ; les sous-dossiers illisibles sont passés sans
+/// erreur (résultat partiel). Async : un arbre volumineux ne doit pas
+/// bloquer le fil IPC.
+#[tauri::command]
+async fn scan_files(roots: Vec<String>) -> Result<Vec<FileEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out: Vec<FileEntry> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut stack: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+        while let Some(path) = stack.pop() {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue; // racine disparue ou illisible : ignorée
+            };
+            if meta.is_file() {
+                let ext = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let key = path.to_string_lossy().to_lowercase();
+                if AUDIO_EXTENSIONS.contains(&ext.as_str()) && seen.insert(key) {
+                    out.push(FileEntry {
+                        name: path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        path: path.to_string_lossy().to_string(),
+                    });
+                }
+                continue;
+            }
+            if !meta.is_dir() {
+                continue;
+            }
+            let Ok(read_dir) = std::fs::read_dir(&path) else {
+                continue; // sous-dossier illisible : résultat partiel
+            };
+            for entry in read_dir.flatten() {
+                let child = entry.path();
+                let name = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_lowercase();
+                if name.starts_with('.') || name == "peaks" {
+                    continue;
+                }
+                // file_type ne suit pas les liens symboliques : pas de
+                // boucle infinie sur un arbre de liens cycliques.
+                match entry.file_type() {
+                    Ok(ft) if ft.is_dir() => stack.push(child),
+                    Ok(ft) if ft.is_file() => stack.push(child),
+                    _ => {}
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("tâche interrompue : {e}"))?
 }
 
 /// Mesure le pic d'échantillon (dBFS, volumedetect) et l'intégrée LUFS-I
@@ -256,32 +284,6 @@ fn parse_loudnorm_input_i(stderr: &str) -> Option<f64> {
     let json: serde_json::Value = serde_json::from_str(&stderr[open..=close]).ok()?;
     let value = json.get("input_i")?;
     value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-}
-
-/// Racines de l'arborescence : lecteurs sur Windows, racine "/" ailleurs.
-#[tauri::command]
-fn list_drives() -> Vec<FolderEntry> {
-    #[cfg(windows)]
-    {
-        let mut drives = Vec::new();
-        for letter in b'A'..=b'Z' {
-            let root = format!("{}:\\", letter as char);
-            if Path::new(&root).is_dir() {
-                drives.push(FolderEntry {
-                    name: format!("{}:", letter as char),
-                    path: root,
-                });
-            }
-        }
-        drives
-    }
-    #[cfg(not(windows))]
-    {
-        vec![FolderEntry {
-            name: "/".to_string(),
-            path: "/".to_string(),
-        }]
-    }
 }
 
 // --- Cache de pics, façon REAPER ---
@@ -423,6 +425,34 @@ fn source_stat(path: String) -> Result<SourceStat, String> {
     })
 }
 
+/// Périphérique de sortie : nom système et nombre de voies de sortie.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputDeviceInfo {
+    name: String,
+    max_output_channels: u16,
+}
+
+/// Périphériques de sortie audio, dans l'ordre système. Chromium masque les
+/// libellés d'enumerateDevices sans permission micro ; cette commande (MMDevice
+/// via cpal) donne les vrais noms, à associer par index aux deviceIds de
+/// enumerateDevices.
+#[tauri::command]
+fn list_output_devices() -> Vec<OutputDeviceInfo> {
+    let host = cpal::default_host();
+    let mut list: Vec<OutputDeviceInfo> = Vec::new();
+    if let Ok(devices) = host.output_devices() {
+        for d in devices {
+            let channels = d.default_output_config().map(|c| c.channels()).unwrap_or(0);
+            list.push(OutputDeviceInfo {
+                name: d.name().unwrap_or_else(|_| "Périphérique audio".into()),
+                max_output_channels: channels,
+            });
+        }
+    }
+    list
+}
+
 /// (mtime en secondes, taille en octets) de la source, pour l'invalidation.
 fn source_meta(path: &str) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
@@ -542,8 +572,45 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     })
 }
 
+/// WebView2 masque les deviceIds des périphériques de sortie tant qu'aucune
+/// permission micro n'a été accordée à l'origine. Sur une machine sans
+/// périphérique d'entrée, Chromium ne déclenche jamais la demande (getUserMedia
+/// échoue en NotFoundError avant), donc on écrit l'exception directement dans
+/// les préférences du profil — avant la création de la webview, qui les lit
+/// au démarrage. Sans effet si le profil n'existe pas encore (premier lancement).
+fn patch_webview_audio_permission() {
+    let Ok(local) = std::env::var("LOCALAPPDATA") else { return };
+    let path = std::path::Path::new(&local)
+        .join("fr.lherbiersonore.app")
+        .join("EBWebView")
+        .join("Default")
+        .join("Preferences");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let mut prefs: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let exceptions = &mut prefs["profile"]["content_settings"]["exceptions"]["media_stream_mic"];
+    let origins = ["http://localhost:5173,*", "http://tauri.localhost,*"];
+    if origins
+        .iter()
+        .all(|o| exceptions.get(o).and_then(|e| e.get("setting")) == Some(&serde_json::json!(1)))
+    {
+        return;
+    }
+    for origin in origins {
+        exceptions[origin] = serde_json::json!({ "setting": 1 });
+    }
+    let out = match serde_json::to_string_pretty(&prefs) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let _ = std::fs::write(&path, out);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    patch_webview_audio_permission();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("peaks", |_ctx, request, responder| {
@@ -553,14 +620,18 @@ pub fn run() {
                 responder.respond(resp);
             });
         })
+        .on_permission_request(|_webview, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .invoke_handler(tauri::generate_handler![
             probe_audio,
             prepare_preview,
-            list_dir,
             is_directory,
-            list_drives,
+            scan_files,
             measure_levels,
             source_stat,
+            list_output_devices,
             export_region
         ])
         .run(tauri::generate_context!())
