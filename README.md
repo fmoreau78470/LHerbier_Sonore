@@ -53,24 +53,80 @@ LHerbier_Sonore/
 - **Normalisation à l'export** : Aucune, **Peak** (mesure `volumedetect` puis gain vers la cible dBFS) ou **LUFS** (`loudnorm`, cible -14 / -23 LUFS). Export WAV 24 bits vers un dossier choisi.
 - **Catalogage UCS en français** : recherche de CatID tolérante aux accents et à la casse (catégorie, sous-catégorie, libellé, synonymes) ; mots clés saisis à la volée (Entrée ou `,`, puces supprimables, 5 max) ; FXName = description courte + mots clés fusionnés sans doublon, avec option « supprimer les accents » et nettoyage des caractères interdits ; CreatorID et SourceID mémorisés ; description libre séparée ; aperçu dynamique `CatID_FXName_CreatorID_SourceID.wav` (segments vides omis).
 
-## Prérequis
+## Transposer l'environnement de développement sur un autre ordinateur
 
-- **Node.js** ≥ 20 (22 LTS recommandé)
-- **Rust** via rustup (cible `x86_64-pc-windows-msvc` sur Windows)
-- **Visual Studio Build Tools 2022** avec la charge « Développement d'applications natives de bureau C++ » (linker MSVC)
-- **FFmpeg + FFprobe** accessibles dans le PATH
-- Windows 10/11 avec WebView2 (préinstallé) ou macOS 10.15+
+Le dépôt contient tout le code ; seuls les outils doivent être installés, puis `npm install` restaure les dépendances. Procédure complète pour Windows et macOS.
 
-## Lancer en développement
+### 1. Installer les outils
 
-```bash
-npm install
-npm run tauri dev
+**Windows 10/11** (PowerShell en administrateur pour winget) :
+
+```powershell
+# Node.js 22 LTS
+winget install OpenJS.NodeJS.LTS
+
+# Rust (rustup, cible MSVC par défaut)
+winget install Rustlang.Rustup
+# ou : https://win.rustup.rs/x86_64 -> rustup-init.exe -y
+
+# Outils de compilation C++ (linker MSVC, ~2 Go) — requis par Rust/Windows
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+
+# FFmpeg
+winget install Gyan.FFmpeg
 ```
 
-`npm run tauri dev` lance automatiquement le serveur Vite (`npm run dev`, port 5173) puis compile et ouvre la fenêtre native.
+**macOS 10.15+** (Terminal) :
 
-Build de production : `npm run tauri build`.
+```bash
+# Outils de compilation Apple (clang, git)
+xcode-select --install
+
+# Homebrew si absent : https://brew.sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# Node.js, Rust, FFmpeg
+brew install node@22 rustup ffmpeg
+```
+
+Vérification avant d'aller plus loin — les cinq commandes doivent répondre :
+
+```bash
+node --version     # v22.x
+npm --version
+rustc --version    # 1.80+
+cargo --version
+ffmpeg -version    # 7.x conseillé (6.x accepté)
+```
+
+### 2. Cloner et lancer
+
+```bash
+git clone https://github.com/fmoreau78470/LHerbier_Sonore.git
+cd LHerbier_Sonore
+npm install          # dépendances JS
+npm run tauri dev    # compile le backend Rust (5-10 min au premier lancement) et ouvre la fenêtre
+```
+
+Rien d'autre : la première compilation Rust télécharge toutes les crates, puis `npm run tauri dev` se relance en quelques secondes. Build de production : `npm run tauri build`.
+
+### 3. Points d'attention selon la machine
+
+- **FFmpeg introuvable** : l'application appelle `ffmpeg`/`ffprobe` depuis le PATH. Vérifier avec `ffmpeg -version` dans un *nouveau* terminal ; sinon ajouter le dossier d'installation au PATH.
+- **Windows / erreur `link.exe failed`** : les Build Tools C++ (étape 1) manquent ; relancer l'installation de la charge `VCTools` et rouvrir le terminal.
+- **macOS première exécution** : macOS peut demander d'autoriser l'app dans Réglages → Confidentialité et sécurité (Gatekeeper) ; les cibles officielles sont `aarch64-apple-darwin` (Apple Silicon) et `x86_64-apple-darwin`.
+- **Port 5173 occupé** : Vite doit écouter strictement sur 5173 (configuré dans `vite.config.ts`) ; libérer le port ou ajuster `devUrl` dans `src-tauri/tauri.conf.json` en même temps.
+- **AIFF** : la pré-écoute convertit à la volée via FFmpeg — sans FFmpeg dans le PATH, les AIFF ne se chargeront pas (WAV/FLAC/MP3 restent lisibles).
+
+### 4. Seulement si Node.js n'est pas installable normalement
+
+Sur une machine sans droits administrateur, Node peut être posé en zip sans installation :
+
+1. Télécharger `node-v22.x.x-win-x64.zip` sur https://nodejs.org/dist/ (ou `.pkg`/`tar.gz` sur macOS), décompresser où vous avez le droit d'écrire.
+2. Ajouter le dossier au PATH utilisateur :
+   - Windows (PowerShell, sans admin) : `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';C:\chemin\vers\node', 'User')`
+   - macOS : ajouter `export PATH="/chemin/vers/node/bin:$PATH"` à `~/.zshrc`.
+3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
 
@@ -84,6 +140,7 @@ Build de production : `npm run tauri build`.
 - Backend Rust : commandes `probe_audio`, `prepare_preview`, `list_audio_files`, `export_region` (découpe FFmpeg, fondus, normalisation Peak par mesure `volumedetect`, LUFS par `loudnorm`).
 - `src/data/ucs_sample_fr.json` : 22 catégories UCS courantes avec synonymes français.
 - `src/utils/ucsHelpers.ts` : recherche tolérante, fusion des mots clés, nettoyage du FXName, génération du nom UCS.
+- README : guide complet de transposition de l'environnement de développement sur un autre ordinateur (Windows ou macOS), avec dépannage courant.
 
 ### À venir (prochaines pousses prévues)
 
