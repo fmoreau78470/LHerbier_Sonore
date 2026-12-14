@@ -1,0 +1,35 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "L'Herbier sonore — lancer (tauri dev)",
+      "type": "npm",
+      "script": "tauri",
+      "args": ["dev"],
+      "problemMatcher": [],
+      "isBackground": true,
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": false
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "detail": "Compile le backend Rust (lent au premier lancement) et ouvre la fenêtre native"
+    },
+    {
+      "label": "L'Herbier sonore — build de production",
+      "type": "npm",
+      "script": "tauri",
+      "args": ["build"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "detail": "Génère l'exécutable et les installateurs dans src-tauri/target/release/bundle"
+    }
+  ]
+}
