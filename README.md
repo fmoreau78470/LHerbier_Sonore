@@ -141,6 +141,7 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 - `src/data/ucs_sample_fr.json` : 22 catégories UCS courantes avec synonymes français.
 - `src/utils/ucsHelpers.ts` : recherche tolérante, fusion des mots clés, nettoyage du FXName, génération du nom UCS.
 - README : guide complet de transposition de l'environnement de développement sur un autre ordinateur (Windows ou macOS), avec dépannage courant.
+- Correctif : forme d'onde invisible en mode sombre (le canvas de wavesurfer ne résout pas les variables CSS — les couleurs du thème sont désormais lues au moment du dessin et mises à jour au changement de thème, régions comprises).
 
 ### À venir (prochaines pousses prévues)
 

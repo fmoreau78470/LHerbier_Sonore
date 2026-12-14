@@ -9,9 +9,25 @@ export interface RegionSelection {
   end: number;
 }
 
+/**
+ * Le canvas de wavesurfer ne résout pas les variables CSS : il faut lire les
+ * couleurs calculées du thème au moment du dessin.
+ */
+function readThemeColors() {
+  const style = getComputedStyle(document.documentElement);
+  const v = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    wave: v('--wave', '#6f8a6a'),
+    progress: v('--wave-progress', '#b5d1ab'),
+    cursor: v('--accent-strong', '#b5d1ab'),
+    region: v('--region', 'rgba(157, 187, 148, 0.18)'),
+  };
+}
+
 interface WaveformPlayerProps {
   audioPath: string | null;
   loopRegion: boolean;
+  theme: 'dark' | 'light';
   onRegionChange: (region: RegionSelection | null) => void;
   registerPlayPause: (fn: (() => void) | null) => void;
 }
@@ -19,6 +35,7 @@ interface WaveformPlayerProps {
 export default function WaveformPlayer({
   audioPath,
   loopRegion,
+  theme,
   onRegionChange,
   registerPlayPause,
 }: WaveformPlayerProps) {
@@ -39,11 +56,12 @@ export default function WaveformPlayer({
 
   useEffect(() => {
     if (!containerRef.current || !audioPath) return;
+    const colors = readThemeColors();
     const ws = WaveSurfer.create({
       container: containerRef.current,
-      waveColor: 'var(--wave)',
-      progressColor: 'var(--wave-progress)',
-      cursorColor: 'var(--accent-strong)',
+      waveColor: colors.wave,
+      progressColor: colors.progress,
+      cursorColor: colors.cursor,
       barWidth: 2,
       barGap: 1,
       barRadius: 2,
@@ -52,7 +70,7 @@ export default function WaveformPlayer({
     });
     const regions = RegionsPlugin.create();
     ws.registerPlugin(regions);
-    regions.enableDragSelection({ color: 'var(--region)' });
+    regions.enableDragSelection({ color: colors.region });
     wsRef.current = ws;
     regionsRef.current = regions;
 
@@ -61,7 +79,10 @@ export default function WaveformPlayer({
       onRegionChange({ start: region.start, end: region.end });
     };
 
-    regions.on('region-created', (region: Region) => select(region));
+    regions.on('region-created', (region: Region) => {
+      region.setOptions({ color: readThemeColors().region });
+      select(region);
+    });
     regions.on('region-updated', (region: Region) => {
       if (region === selectedRegionRef.current) {
         onRegionChange({ start: region.start, end: region.end });
@@ -114,6 +135,18 @@ export default function WaveformPlayer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioPath]);
+
+  useEffect(() => {
+    const colors = readThemeColors();
+    wsRef.current?.setOptions({
+      waveColor: colors.wave,
+      progressColor: colors.progress,
+      cursorColor: colors.cursor,
+    });
+    for (const region of regionsRef.current?.getRegions() ?? []) {
+      region.setOptions({ color: colors.region });
+    }
+  }, [theme]);
 
   const clearRegions = () => {
     regionsRef.current?.clearRegions();

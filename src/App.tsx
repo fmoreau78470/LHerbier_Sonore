@@ -103,6 +103,7 @@ export default function App() {
               key={audioPath}
               audioPath={audioPath}
               loopRegion
+              theme={theme}
               onRegionChange={setRegion}
               registerPlayPause={registerPlayPause}
             />
