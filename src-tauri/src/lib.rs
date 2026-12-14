@@ -32,6 +32,27 @@ pub struct FileEntry {
     path: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntry {
+    name: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirListing {
+    folders: Vec<FolderEntry>,
+    files: Vec<FileEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelsResult {
+    peak_dbfs: Option<f64>,
+    lufs_i: Option<f64>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
@@ -136,30 +157,113 @@ fn prepare_preview(path: String) -> Result<PreviewResult, String> {
 }
 
 #[tauri::command]
-fn list_audio_files(dir: String) -> Result<Vec<FileEntry>, String> {
-    let mut entries = Vec::new();
+fn list_dir(dir: String) -> Result<DirListing, String> {
     let read_dir = std::fs::read_dir(&dir).map_err(|e| format!("dossier illisible : {e}"))?;
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.starts_with('.') {
             continue;
         }
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-            entries.push(FileEntry {
-                name: path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default(),
+        if path.is_dir() {
+            folders.push(FolderEntry {
+                name,
                 path: path.to_string_lossy().to_string(),
             });
+        } else {
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+                files.push(FileEntry {
+                    name,
+                    path: path.to_string_lossy().to_string(),
+                });
+            }
         }
     }
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(entries)
+    folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(DirListing { folders, files })
+}
+
+#[tauri::command]
+fn is_directory(path: String) -> bool {
+    Path::new(&path).is_dir()
+}
+
+/// Mesure le pic d'échantillon (dBFS, volumedetect) et l'intégrée LUFS-I
+/// (loudnorm) en une seule passe FFmpeg. Valeurs non finies (-inf, silence
+/// numérique) sont renvoyées en null.
+#[tauri::command]
+fn measure_levels(path: String) -> Result<LevelsResult, String> {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner", "-nostats", "-i", &path, "-map", "a:0",
+            "-af", "volumedetect,loudnorm=print_format=json", "-f", "null", "-",
+        ])
+        .output()
+        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "mesure des niveaux échouée : {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let peak = parse_max_volume(&stderr);
+    let lufs = parse_loudnorm_input_i(&stderr);
+    Ok(LevelsResult { peak_dbfs: peak.filter(|v| v.is_finite()), lufs_i: lufs.filter(|v| v.is_finite()) })
+}
+
+fn parse_max_volume(stderr: &str) -> Option<f64> {
+    let idx = stderr.find("max_volume:")?;
+    let tail = stderr[idx + "max_volume:".len()..].trim();
+    tail.split_whitespace()
+        .next()
+        .and_then(|v| v.trim_end_matches("dB").trim().parse::<f64>().ok())
+}
+
+fn parse_loudnorm_input_i(stderr: &str) -> Option<f64> {
+    let idx = stderr.find("\"input_i\"")?;
+    let open = stderr[..idx].rfind('{')?;
+    let close = stderr[idx..].find('}')? + idx;
+    let json: serde_json::Value = serde_json::from_str(&stderr[open..=close]).ok()?;
+    let value = json.get("input_i")?;
+    value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// Racines de l'arborescence : lecteurs sur Windows, racine "/" ailleurs.
+#[tauri::command]
+fn list_drives() -> Vec<FolderEntry> {
+    #[cfg(windows)]
+    {
+        let mut drives = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            if Path::new(&root).is_dir() {
+                drives.push(FolderEntry {
+                    name: format!("{}:", letter as char),
+                    path: root,
+                });
+            }
+        }
+        drives
+    }
+    #[cfg(not(windows))]
+    {
+        vec![FolderEntry {
+            name: "/".to_string(),
+            path: "/".to_string(),
+        }]
+    }
 }
 
 /// Mesure le pic (max_volume) du segment en dB via le filtre volumedetect.
@@ -268,7 +372,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             probe_audio,
             prepare_preview,
-            list_audio_files,
+            list_dir,
+            is_directory,
+            list_drives,
+            measure_levels,
             export_region
         ])
         .run(tauri::generate_context!())

@@ -22,6 +22,21 @@ export interface FileEntry {
   path: string;
 }
 
+export interface FolderEntry {
+  name: string;
+  path: string;
+}
+
+export interface DirListing {
+  folders: FolderEntry[];
+  files: FileEntry[];
+}
+
+export interface AudioLevels {
+  peakDbfs: number | null;
+  lufsI: number | null;
+}
+
 export type Normalization = 'none' | 'peak' | 'lufs';
 
 export interface ExportRegionRequest {

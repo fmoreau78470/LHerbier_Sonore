@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import FileTree from './FileTree';
 import type { AudioMetadata, FileEntry } from '../types';
 import { formatDuration } from '../utils/ucsHelpers';
 
@@ -14,25 +15,34 @@ interface FileListProps {
 }
 
 export default function FileList({ selectedPath, metadata, onSelect, onFilesDropped }: FileListProps) {
-  const [files, setFiles] = useState<FileEntry[]>([]);
-  const [folderName, setFolderName] = useState<string | null>(null);
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [busy, setBusy] = useState(false);
   const unlistenRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     getCurrentWebview()
-      .onDragDropEvent((event) => {
+      .onDragDropEvent(async (event) => {
         if (cancelled) return;
         const payload = event.payload;
         if (payload.type === 'over') setDragOver(true);
         else if (payload.type === 'leave') setDragOver(false);
         else if (payload.type === 'drop') {
           setDragOver(false);
-          const audio = payload.paths.filter((p) =>
-            AUDIO_EXTENSIONS.has(p.split('.').pop()?.toLowerCase() ?? ''),
-          );
+          const dirs: string[] = [];
+          const audio: string[] = [];
+          for (const p of payload.paths) {
+            try {
+              if (await invoke<boolean>('is_directory', { path: p })) {
+                dirs.push(p);
+              } else if (AUDIO_EXTENSIONS.has(p.split('.').pop()?.toLowerCase() ?? '')) {
+                audio.push(p);
+              }
+            } catch {
+              // chemin non accessible : ignoré
+            }
+          }
+          if (dirs.length > 0) setRevealPath(dirs[0]);
           if (audio.length > 0) onFilesDropped(audio);
         }
       })
@@ -46,64 +56,24 @@ export default function FileList({ selectedPath, metadata, onSelect, onFilesDrop
     };
   }, [onFilesDropped]);
 
-  const openFolder = async () => {
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const dir = await open({ directory: true, title: 'Ouvrir un dossier d’enregistrements' });
-    if (typeof dir !== 'string') return;
-    setBusy(true);
-    try {
-      const entries = await invoke<FileEntry[]>('list_audio_files', { dir });
-      setFiles(entries);
-      setFolderName(dir.split(/[\\/]/).pop() ?? dir);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <aside
       className="flex flex-col gap-3 w-72 shrink-0 p-3 overflow-y-auto panel"
       style={dragOver ? { borderColor: 'var(--accent)' } : undefined}
     >
       <div>
-        <button className="btn w-full" onClick={openFolder} disabled={busy}>
-          Ouvrir un dossier
-        </button>
-        <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-faint)' }}>
-          Ou glissez-déposez des fichiers audio (WAV, FLAC, MP3, AIFF) n’importe où dans cette fenêtre.
+        <span className="label">Arborescence</span>
+        <p className="mb-2 text-xs leading-relaxed" style={{ color: 'var(--text-faint)' }}>
+          Parcourez vos disques, ou glissez-déposez un dossier ou des fichiers audio (WAV, FLAC,
+          MP3, AIFF) n’importe où dans cette fenêtre.
         </p>
       </div>
 
-      {folderName && (
-        <div>
-          <span className="label">Dossier — {folderName}</span>
-          <ul className="flex flex-col gap-0.5">
-            {files.map((file) => {
-              const isSel = file.path === selectedPath;
-              return (
-                <li key={file.path}>
-                  <button
-                    className="w-full text-left px-2 py-1.5 rounded-md truncate text-sm"
-                    style={{
-                      background: isSel ? 'var(--accent-soft)' : 'transparent',
-                      color: isSel ? 'var(--accent-strong)' : 'var(--text)',
-                    }}
-                    title={file.path}
-                    onClick={() => onSelect(file)}
-                  >
-                    {file.name}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {files.length === 0 && (
-            <p className="text-xs mt-1" style={{ color: 'var(--text-faint)' }}>
-              Aucun fichier audio dans ce dossier.
-            </p>
-          )}
-        </div>
-      )}
+      <FileTree
+        selectedPath={selectedPath}
+        revealPath={revealPath}
+        onSelect={onSelect}
+      />
 
       {metadata && (
         <div className="mt-auto pt-3" style={{ borderTop: '1px solid var(--border)' }}>

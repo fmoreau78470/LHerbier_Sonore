@@ -29,8 +29,10 @@ LHerbier_Sonore/
 │   ├── types.ts
 │   ├── components/
 │   │   ├── Header.tsx          # En-tête « L'Herbier sonore » + bascule de thème
-│   │   ├── FileList.tsx        # Ouvrir un dossier, glisser-déposer, métadonnées
-│   │   ├── WaveformPlayer.tsx  # Forme d'onde, régions, boucle, zoom
+│   │   ├── FileList.tsx        # Glisser-déposer (dossiers et fichiers), métadonnées et niveaux
+│   │   ├── FileTree.tsx        # Arborescence explorateur (disques → dossiers), dernier dossier mémorisé
+│   │   ├── VuMeter.tsx         # Vu-mètre vertical du niveau d'écoute (canvas)
+│   │   ├── WaveformPlayer.tsx  # Forme d'onde, régions, boucle, zoom, gain d'écoute + vu-mètre
 │   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom
 │   ├── utils/
 │   │   └── ucsHelpers.ts       # Recherche sans accents, mots clés, FXName, nom UCS
@@ -42,13 +44,18 @@ LHerbier_Sonore/
     ├── capabilities/default.json
     └── src/
         ├── main.rs
-        └── lib.rs              # Commandes : probe_audio, prepare_preview,
-                                # list_audio_files, export_region (FFmpeg)
+        └── lib.rs              # Commandes : probe_audio, prepare_preview, list_dir,
+                                # is_directory, list_drives, measure_levels,
+                                # export_region (FFmpeg)
 ```
 
-## Fonctionnalités (v0.1.0)
+## Fonctionnalités (v0.1.1)
 
-- **Import et écoute** : glisser-déposer ou ouverture de dossier (WAV, FLAC, MP3, AIFF, OGG) ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec Espace (lecture/pause, inopérante dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
+- **Explorateur de fichiers** : le panneau latéral est une arborescence complète façon Explorateur Windows / Finder — racine « Poste de travail », disques puis dossiers dépliables avec chargement paresseux dossier par dossier ; seuls les fichiers audio (WAV, FLAC, MP3, AIFF, OGG) sont listés. Le **dernier dossier exploré est mémorisé** et rouvert au démarrage (oublié automatiquement si le disque a disparu).
+- **Import et écoute** : glisser-déposer d'un **dossier** (déplie l'arborescence vers lui) ou de fichiers audio ; sélection dans l'arbre ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec Espace (lecture/pause, inopérante dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
+- **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés dans la zone vu-mètre/potar de la preview.
+- **Gain d'écoute** : potentiomètre vertical unique de −24 à +24 dB dans la fenêtre de preview, appliqué dans une chaîne WebAudio dédiée (indépendant du volume du périphérique système) ; il **amplifie** au-delà de l'unité. La **forme d'onde suit le potar** (crêtes remises à l'échelle, zone écrêtée affichée à pleine amplitude) et un **vu-mètre à une barre par voie** (−48 à +6 dBFS, marqueur de crête) visualise le niveau écouté. Un limiteur en bout de chaîne protège de l'écrêtage dur.
+- **Voies multiples** : autant de formes d'onde et de barres de vu-mètre que la source en comporte (stéréo = 2 formes d'onde empilées + vu-mètre double ; mono = 1 + 1).
 - **Découpage** : régions tracées et ajustables sur la forme d'onde, micro-fondu d'entrée/sortie paramétrable (5 ms par défaut).
 - **Normalisation à l'export** : Aucune, **Peak** (mesure `volumedetect` puis gain vers la cible dBFS) ou **LUFS** (`loudnorm`, cible -14 / -23 LUFS). Export WAV 24 bits vers un dossier choisi.
 - **Catalogage UCS en français** : recherche de CatID tolérante aux accents et à la casse (catégorie, sous-catégorie, libellé, synonymes) ; mots clés saisis à la volée (Entrée ou `,`, puces supprimables, 5 max) ; FXName = description courte + mots clés fusionnés sans doublon, avec option « supprimer les accents » et nettoyage des caractères interdits ; CreatorID et SourceID mémorisés ; description libre séparée ; aperçu dynamique `CatID_FXName_CreatorID_SourceID.wav` (segments vides omis).
@@ -130,6 +137,16 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.1 — Explorateur, niveaux et gain d'écoute (14 décembre 2025)
+
+- **Arborescence explorateur** : le bouton « Ouvrir un dossier » disparaît ; le panneau latéral devient un explorateur du système (racine « Poste de travail », lecteurs via la commande Rust `list_drives`, dossiers dépliables à chargement paresseux via `list_dir` — sous-dossiers et fichiers audio triés, entrées cachées ignorées). Déposer un dossier dans la fenêtre déplie l'arbre vers lui (`is_directory` distingue dossiers et fichiers au dépôt).
+- **Mémoire du dernier dossier exploré** : le dossier le plus récemment déplié (ou le parent du dernier fichier chargé) est conservé dans le stockage local et rouvert au démarrage ; si le dossier a disparu (disque externe retiré…), la mémorisation est effacée.
+- **Mesure des niveaux** : nouvelle commande `measure_levels` — une seule passe FFmpeg (`volumedetect` + `loudnorm print_format=json`) renvoie le pic d'échantillon dBFS et la LUFS intégrée ; affichage dans « Métadonnées techniques », calcul en tâche de fond, silences numériques (-inf) renvoyés en null.
+- **Gain d'écoute** : chaîne WebAudio dédiée (source média → GainNode → analyseur → limiteur → sortie) ; potentiomètre de −24 à +24 dB indépendant du volume du périphérique, avec limiteur anti-écrêtage (threshold −1 dBFS, ratio 20:1). Le volume de l'élément `<audio>` reste à 1.
+- **Forme d'onde à gain variable** : les crêtes signées extraites au chargement sont remises à l'échelle par le gain (écrêtage affiché à ±1) et la forme d'onde est redessinée sans recharger l'audio ; retour à 0 dB = affichage d'origine.
+- **Vu-mètre vertical** : nouveau composant `VuMeter` (canvas, 60 i/s) gradué de −48 à +6 dBFS, segments vert/ambre/rouge, repère 0 dBFS et marqueur de crête avec retention ; il mesure le niveau après le potar. Le potar et le vu-mètre sont groupés verticalement à droite de la fenêtre de preview.
+- Nouveaux composants : `FileTree.tsx`, `VuMeter.tsx` ; `FileList.tsx` recentré sur le dépôt et les métadonnées ; `WaveformPlayer.tsx` réorganisé (preview en deux colonnes).
+
 ### 0.1.0 — Souches initiales (14 décembre 2025)
 
 - Mise en place de l'architecture Tauri v2 + React 18 + TypeScript + Tailwind 4 + wavesurfer.js 7.
@@ -149,5 +166,5 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 - loudnorm deux passes (mesure puis normalisation) pour une LUFS plus fidèle.
 - Export en série de toutes les régions d'un fichier.
 - Base UCS complète (CatID officiels) et gestion des marqueurs persistés par fichier.
-- Reprise de session (dernier dossier, régions en cours).
+- Reprise de session des régions en cours (le dernier dossier exploré est déjà mémorisé depuis la 0.1.1).
 - Signatures macOS (codesign / notarization) pour la distribution.

@@ -4,7 +4,7 @@ import Header from './components/Header';
 import FileList from './components/FileList';
 import WaveformPlayer, { type RegionSelection } from './components/WaveformPlayer';
 import CatalogPanel from './components/CatalogPanel';
-import type { AudioMetadata, FileEntry } from './types';
+import type { AudioLevels, AudioMetadata, FileEntry } from './types';
 
 type Theme = 'dark' | 'light';
 
@@ -16,6 +16,7 @@ export default function App() {
   );
   const [audioPath, setAudioPath] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<AudioMetadata | null>(null);
+  const [levels, setLevels] = useState<AudioLevels | null>(null);
   const [region, setRegion] = useState<RegionSelection | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const playPauseRef = useRef<(() => void) | null>(null);
@@ -29,9 +30,14 @@ export default function App() {
     setLoadError(null);
     setRegion(null);
     setMetadata(null);
+    setLevels(null);
     try {
       const meta = await invoke<AudioMetadata>('probe_audio', { path });
       setMetadata(meta);
+      // Mesure des niveaux en tâche de fond : ne bloque pas l'écoute.
+      void invoke<AudioLevels>('measure_levels', { path })
+        .then(setLevels)
+        .catch(() => setLevels(null));
       const ext = path.split('.').pop()?.toLowerCase() ?? '';
       if (AIFF_EXTENSIONS.has(ext)) {
         // Le navigateur ne décode pas l'AIFF : extraction d'un WAV temporaire via FFmpeg.
@@ -104,6 +110,7 @@ export default function App() {
               audioPath={audioPath}
               loopRegion
               theme={theme}
+              levels={levels}
               onRegionChange={setRegion}
               registerPlayPause={registerPlayPause}
             />
