@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.esm.js';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import Timeline from 'wavesurfer.js/dist/plugins/timeline.esm.js';
+import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { formatDuration } from '../utils/ucsHelpers';
 import VuMeter from './VuMeter';
 import type { AudioLevels } from '../types';
@@ -10,6 +11,229 @@ export interface RegionSelection {
   start: number;
   end: number;
 }
+
+/** Seaux de crêtes maximal (garde-fou mémoire pour les très longs fichiers). */
+const PEAKS_MAX_BUCKETS = 4_000_000;
+
+/** Divisions façon REAPER : ~300, 20 et 1 pic par seconde. */
+function reapeaksDivs(sampleRate: number, length: number): number[] {
+  let d0 = Math.max(4, Math.round(sampleRate / 300));
+  if (Math.ceil(length / d0) > PEAKS_MAX_BUCKETS) {
+    d0 = Math.max(4, Math.ceil(length / PEAKS_MAX_BUCKETS));
+  }
+  const d1 = Math.max(d0 + 1, Math.round(sampleRate / 20));
+  const d2 = Math.max(d1 + 1, sampleRate);
+  return [d0, d1, d2];
+}
+
+/** Décodage d'une valeur ReaPeaks (« RPKL » : encodage large domaine). */
+function decodeReapeaksValue(v: number, encoded: boolean): number {
+  if (!encoded) return v / 32767;
+  if (v >= -24576 && v <= 24576) return v / 24576;
+  return v > 0 ? Math.pow(2, (v - 24576) / 1024) : -Math.pow(2, (-v - 24576) / 1024);
+}
+
+/**
+ * Lecture d'un conteneur ReaPeaks (REAPER) : « RPKM » (v1.0, une valeur i16
+ * par voie et par seau), « RPKN » (v1.1, paires max/min i16 par voie) ou
+ * « RPKL » (v1.2, mêmes paires en encodage large domaine des médias
+ * flottants). Les mipmaps spectrales (-(int)'s'), spectrogramme (-(int)'g')
+ * et loudness (-(int)'r'/'l') sont reconnues pour être sautées ; la mipmap
+ * principale la plus fine est renvoyée en crêtes signées par voie.
+ * L'en-tête porte mtime et taille de la source : s'ils ne correspondent pas
+ * au stat courant, le cache est déclaré périmé (null).
+ */
+function readReapeaks(
+  buf: ArrayBuffer,
+  stat: { mtime: number; size: number },
+): { channels: Float32Array[]; duration: number } | null {
+  if (buf.byteLength < 18) return null;
+  const dv = new DataView(buf);
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== 'RPKM' && magic !== 'RPKN' && magic !== 'RPKL') return null;
+  const channels = dv.getUint8(4);
+  const mipCount = dv.getUint8(5);
+  const sampleRate = dv.getUint32(6, true);
+  if (channels < 1 || channels > 16 || mipCount < 1 || mipCount > 16 || sampleRate === 0) return null;
+  // Invalidation : la source a changé depuis la génération des pics.
+  if (dv.getUint32(10, true) !== stat.mtime || dv.getUint32(14, true) !== stat.size) return null;
+  const v1 = magic === 'RPKM';
+  const encoded = magic === 'RPKL';
+  // Taille en octets d'une mipmap d'après son facteur de division (négatif =
+  // mipmap secondaire : spectrale, spectrogramme ou loudness).
+  const mipSize = (div: number, n: number): number => {
+    if (div > 0) return n * channels * (v1 ? 2 : 4);
+    if (div === -0x73) return n * channels * 4; // -(int)'s' : spectrale
+    if (div === -0x67) return 192 * channels; // -(int)'g' : spectrogramme
+    if (div === -0x72 || div === -0x6c) return n * 8; // -(int)'r'/'l' : loudness
+    return -1; // type inconnu : conteneur non analysable
+  };
+  const headers: { div: number; n: number }[] = [];
+  let off = 18;
+  for (let i = 0; i < mipCount; i++) {
+    if (off + 8 > buf.byteLength) return null;
+    headers.push({ div: dv.getInt32(off, true), n: dv.getUint32(off + 4, true) });
+    off += 8;
+  }
+  // Mipmap principale la plus fine (div positif minimal, n > 0).
+  let best = -1;
+  for (let i = 0; i < headers.length; i++) {
+    if (headers[i].div > 0 && headers[i].n > 0 && (best < 0 || headers[i].div < headers[best].div)) {
+      best = i;
+    }
+  }
+  if (best < 0) return null;
+  // Les données suivent, séquentielles dans l'ordre des en-têtes.
+  let bestOff = -1;
+  let cursor = off;
+  for (let i = 0; i < headers.length; i++) {
+    const size = mipSize(headers[i].div, headers[i].n);
+    if (size < 0 || cursor + size > buf.byteLength) return null;
+    if (i === best) bestOff = cursor;
+    cursor += size;
+  }
+  const { div, n } = headers[best];
+  const out: Float32Array[] = [];
+  for (let c = 0; c < channels; c++) {
+    const arr = new Float32Array(n);
+    for (let b = 0; b < n; b++) {
+      let hi: number;
+      let lo: number;
+      if (v1) {
+        hi = lo = dv.getInt16(bestOff + (b * channels + c) * 2, true);
+      } else {
+        hi = dv.getInt16(bestOff + (b * channels + c) * 4, true);
+        lo = dv.getInt16(bestOff + (b * channels + c) * 4 + 2, true);
+      }
+      const maxF = decodeReapeaksValue(hi, encoded);
+      const minF = decodeReapeaksValue(lo, encoded);
+      arr[b] = Math.abs(maxF) >= Math.abs(minF) ? maxF : minF;
+    }
+    out.push(arr);
+  }
+  // Durée approchée : les pics de REAPER s'arrêtent à la seconde entière ;
+  // la durée réelle rattrape celle-ci dès que le média est chargé.
+  return { channels: out, duration: (n * div) / sampleRate };
+}
+
+/**
+ * Crêtes max/min par voie, à la résolution la plus fine (~300 pics/s) puis
+ * dérivée en mipmaps plus grossières par regroupement min/max.
+ */
+function extractPeakTiers(
+  data: AudioBuffer,
+  divs: number[],
+): { max: Float32Array[]; min: Float32Array[] }[] {
+  const channels = data.numberOfChannels;
+  const n0 = Math.max(1, Math.ceil(data.length / divs[0]));
+  let max: Float32Array[] = [];
+  let min: Float32Array[] = [];
+  for (let c = 0; c < channels; c++) {
+    const chData = data.getChannelData(c);
+    const cmax = new Float32Array(n0);
+    const cmin = new Float32Array(n0);
+    for (let b = 0; b < n0; b++) {
+      const start = b * divs[0];
+      const end = Math.min(data.length, start + divs[0]);
+      let mx = -Infinity;
+      let mn = Infinity;
+      for (let i = start; i < end; i++) {
+        const v = chData[i];
+        if (v > mx) mx = v;
+        if (v < mn) mn = v;
+      }
+      cmax[b] = mx;
+      cmin[b] = mn;
+    }
+    max.push(cmax);
+    min.push(cmin);
+  }
+  const tiers = [{ max, min }];
+  for (let t = 1; t < divs.length; t++) {
+    const ratio = Math.max(1, Math.round(divs[t] / divs[t - 1]));
+    const n = Math.max(1, Math.ceil(max[0].length / ratio));
+    const nmax: Float32Array[] = [];
+    const nmin: Float32Array[] = [];
+    for (let c = 0; c < channels; c++) {
+      const pmax = tiers[t - 1].max[c];
+      const pmin = tiers[t - 1].min[c];
+      const cmax = new Float32Array(n);
+      const cmin = new Float32Array(n);
+      for (let b = 0; b < n; b++) {
+        const start = b * ratio;
+        const end = Math.min(pmax.length, start + ratio);
+        let mx = -Infinity;
+        let mn = Infinity;
+        for (let i = start; i < end; i++) {
+          if (pmax[i] > mx) mx = pmax[i];
+          if (pmin[i] < mn) mn = pmin[i];
+        }
+        cmax[b] = mx;
+        cmin[b] = mn;
+      }
+      nmax.push(cmax);
+      nmin.push(cmin);
+    }
+    max = nmax;
+    min = nmin;
+    tiers.push({ max, min });
+  }
+  return tiers;
+}
+
+/**
+ * Écriture d'un conteneur ReaPeaks v1.1 (« RPKN »), lisible par REAPER :
+ * en-tête (voies, mipmaps, taux, mtime et taille de la source), en-têtes de
+ * mipmaps, puis paires max/min i16 par voie et par seau. Les crêtes au-delà
+ * de ±1 sont écrêtées (limite du format i16).
+ */
+function buildReapeaks(
+  divs: number[],
+  tiers: { max: Float32Array[]; min: Float32Array[] }[],
+  sampleRate: number,
+  stat: { mtime: number; size: number },
+): Uint8Array {
+  const channels = tiers[0].max.length;
+  let size = 18 + divs.length * 8;
+  for (let t = 0; t < divs.length; t++) size += tiers[t].max[0].length * channels * 4;
+  const out = new Uint8Array(size);
+  const dv = new DataView(out.buffer);
+  out.set(new Uint8Array([0x52, 0x50, 0x4b, 0x4e]), 0); // "RPKN"
+  dv.setUint8(4, channels);
+  dv.setUint8(5, divs.length);
+  dv.setUint32(6, sampleRate, true);
+  dv.setUint32(10, stat.mtime, true);
+  dv.setUint32(14, stat.size, true);
+  let off = 18;
+  for (let t = 0; t < divs.length; t++) {
+    dv.setInt32(off, divs[t], true);
+    dv.setUint32(off + 4, tiers[t].max[0].length, true);
+    off += 8;
+  }
+  const clampI16 = (v: number) => {
+    const s = Math.round(v * 32767);
+    return s > 32767 ? 32767 : s < -32768 ? -32768 : s;
+  };
+  for (let t = 0; t < divs.length; t++) {
+    const { max, min } = tiers[t];
+    const n = max[0].length;
+    for (let b = 0; b < n; b++) {
+      for (let c = 0; c < channels; c++) {
+        dv.setInt16(off, clampI16(max[c][b]), true);
+        off += 2;
+        dv.setInt16(off, clampI16(min[c][b]), true);
+        off += 2;
+      }
+    }
+  }
+  return out;
+}
+
+/** Facteur de zoom par cran de molette ou par clic de bouton. */
+const ZOOM_STEP = 1.25;
+
+/** Zoom vertical maximal (amplification d'affichage des crêtes). */
+const MAX_V_ZOOM = 16;
 
 /**
  * Contexte audio partagé de l'application : le gain d'écoute est appliqué
@@ -25,28 +249,12 @@ function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
 }
 
-/**
- * Crêtes signées (±max absolu) par voie, réparties en seaux réguliers.
- * Sert à redessiner la forme d'onde à gain variable sans recharger l'audio.
- */
-function extractSignedPeaks(data: AudioBuffer, bucketCount: number): Float32Array[] {
-  const out: Float32Array[] = [];
-  for (let c = 0; c < data.numberOfChannels; c++) {
-    const ch = data.getChannelData(c);
-    const peaks = new Float32Array(bucketCount);
-    const size = ch.length / bucketCount;
-    for (let b = 0; b < bucketCount; b++) {
-      const start = Math.floor(b * size);
-      const end = Math.min(ch.length, Math.floor((b + 1) * size));
-      let max = 0;
-      for (let i = start; i < end; i++) {
-        if (Math.abs(ch[i]) > Math.abs(max)) max = ch[i];
-      }
-      peaks[b] = max;
-    }
-    out.push(peaks);
-  }
-  return out;
+/** Conteneur de défilement interne de wavesurfer (l'« ascenseur »). */
+function getScrollContainer(ws: WaveSurfer): HTMLElement | null {
+  return (
+    (ws as unknown as { renderer?: { scrollContainer?: HTMLElement } }).renderer?.scrollContainer ??
+    null
+  );
 }
 
 /**
@@ -64,69 +272,225 @@ function readThemeColors() {
   };
 }
 
+/** Bouton rond de transport, façon REAPER (icône SVG monochrome). */
+function TransportButton({
+  onClick,
+  title,
+  primary = false,
+  active = false,
+  disabled = false,
+  children,
+}: {
+  onClick: () => void;
+  title: string;
+  primary?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="btn"
+      onClick={onClick}
+      title={title}
+      disabled={disabled}
+      style={{
+        width: 32,
+        height: 30,
+        padding: 0,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 15,
+        ...(primary
+          ? { background: 'var(--accent-strong)', borderColor: 'transparent', color: 'var(--bg)' }
+          : active
+            ? { color: 'var(--accent-strong)', borderColor: 'var(--accent-strong)' }
+            : {}),
+      }}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        {children}
+      </svg>
+    </button>
+  );
+}
+
 interface WaveformPlayerProps {
   audioPath: string | null;
+  /** Chemin du fichier source (clé du cache de pics ; diffère pour l'AIFF converti). */
+  sourcePath: string | null;
   loopRegion: boolean;
   theme: 'dark' | 'light';
   levels: AudioLevels | null;
+  /** Position (s) à restaurer dès que la lecture est prête (après remontage). */
+  initialTime?: number;
+  /** Relancer la lecture dès que le fichier est prêt (après remontage). */
+  autoPlay?: boolean;
+  /** Le graphe ne rend plus alors que la lecture avance : demander un remontage. */
+  onGraphDead?: (time: number) => void;
   onRegionChange: (region: RegionSelection | null) => void;
   registerPlayPause: (fn: (() => void) | null) => void;
 }
 
 export default function WaveformPlayer({
   audioPath,
+  sourcePath,
   loopRegion,
   theme,
   levels,
+  initialTime = 0,
+  autoPlay = false,
+  onGraphDead,
   onRegionChange,
   registerPlayPause,
 }: WaveformPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
   const regionsRef = useRef<InstanceType<typeof RegionsPlugin> | null>(null);
+  /** Élément DOM de l'échelle de temps (restyle au changement de thème). */
+  const timelineElRef = useRef<HTMLElement | null>(null);
   const selectedRegionRef = useRef<Region | null>(null);
   const loopRef = useRef(loopRegion);
   const [playing, setPlaying] = useState(false);
   const [ready, setReady] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
-  const [zoom, setZoom] = useState(20);
-  const [monitorDb, setMonitorDb] = useState(0);
+  const [vZoom, setVZoom] = useState(1);
+  // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [analysisInfo, setAnalysisInfo] = useState<string | null>(null);
+  // Gain d'écoute conservé entre les montages (réparations) et les sessions.
+  const [monitorDb, setMonitorDb] = useState(() => {
+    const v = Number(localStorage.getItem('herbier.monitorDb'));
+    return Number.isFinite(v) && v >= -24 && v <= 24 ? v : 0;
+  });
   const [analysers, setAnalysers] = useState<AnalyserNode[]>([]);
   const gainNodeRef = useRef<GainNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
   const splitterRef = useRef<ChannelSplitterNode | null>(null);
+  const ctxStateOffRef = useRef<(() => void) | null>(null);
   const peaksRef = useRef<Float32Array[]>([]);
   const appliedGainRef = useRef(1);
 
+  const [loopOn, setLoopOn] = useState(loopRegion);
+
   useEffect(() => {
-    loopRef.current = loopRegion;
-  }, [loopRegion]);
+    loopRef.current = loopOn;
+  }, [loopOn]);
 
   useEffect(() => {
     if (!containerRef.current || !audioPath) return;
+    let cancelled = false;
     const colors = readThemeColors();
-    const ws = WaveSurfer.create({
-      container: containerRef.current,
-      // Une forme d'onde par voie de la source (mono = 1, stéréo = 2…) :
-      // la présence du tableau active l'éclatement, les voies au-delà de sa
-      // longueur utilisent les options de base.
-      splitChannels: [{}],
-      height: 96,
-      waveColor: colors.wave,
-      progressColor: colors.progress,
-      cursorColor: colors.cursor,
-      barWidth: 2,
-      barGap: 1,
-      barRadius: 2,
-      url: convertFileSrc(audioPath),
-    });
-    const regions = RegionsPlugin.create();
-    ws.registerPlugin(regions);
-    regions.enableDragSelection({ color: colors.region });
-    wsRef.current = ws;
-    regionsRef.current = regions;
+
+    const setup = async () => {
+      // Remontage de réparation (autoPlay) : le contexte partagé existant est
+      // présumé défaillant — on le ferme et on en recrée un, faute de pouvoir
+      // rattacher l'élément média à un nouveau graphe dans l'ancien.
+      if (autoPlay && sharedAudioContext) {
+        const stale = sharedAudioContext;
+        sharedAudioContext = null;
+        void stale.close().catch(() => {});
+      }
+      // Cache de pics façon REAPER : peaks/<fichier>.reapeaks à côté de la
+      // source, partagé avec REAPER. Si le conteneur existe et correspond au
+      // stat de la source (mtime, taille), la forme d'onde s'affiche
+      // instantanément sans décodage. Le chemin source est encodé dans
+      // l'URL peaks:// (comme asset:// pour l'audio) : les octets transitent
+      // en flux, sans le canal d'événements IPC qui plafonne à quelques
+      // centaines de kilo-octets.
+      const pathKey = sourcePath ?? audioPath;
+      let cached: { channels: Float32Array[]; duration: number } | null = null;
+      // Laisser peindre la fenêtre d'attente avant les opérations synchrones.
+      const nextPaint = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      setBusyLabel('Lecture du cache de pics…');
+      await nextPaint();
+      if (cancelled) return;
+      const cacheT0 = performance.now();
+      try {
+        // Lecture du cache via asset:// : les octets transitent en flux hors
+        // du canal d'événements IPC. Le stat de la source vient de
+        // source_stat (IPC minuscule) et sert aussi de clé d'invalidation :
+        // une source modifiée change l'URL, jamais servie d'un cache HTTP
+        // périmé.
+        const stat = await invoke<{ mtime: number; size: number }>('source_stat', { path: pathKey });
+        if (cancelled) return;
+        const seg = pathKey.replace(/[\\/]+$/, '');
+        const cut = Math.max(seg.lastIndexOf('\\'), seg.lastIndexOf('/'));
+        const peaksFile = `${seg.slice(0, cut)}/peaks/${seg.slice(cut + 1)}.reapeaks`;
+        const resp = await fetch(`${convertFileSrc(peaksFile)}?v=${stat.mtime}-${stat.size}`);
+        if (resp.ok) {
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > 18) {
+            const parseT0 = performance.now();
+            cached = readReapeaks(buf, stat);
+            if (cached) {
+              peaksRef.current = cached.channels;
+              const parseMs = Math.max(1, Math.round(performance.now() - parseT0));
+              const transportMs = Math.max(1, Math.round(performance.now() - cacheT0));
+              setAnalysisInfo(`Crêtes : cache lu en ${transportMs} ms (analyse ${parseMs})`);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Cache de pics indisponible', err);
+        // Pas de cache : analyse classique puis sauvegarde au ready.
+      }
+      setBusyLabel(null);
+
+      // Élément média en mode CORS : sans crossOrigin, la requête part en
+      // « no-cors », l'en-tête Access-Control-Allow-Origin du protocole asset
+      // est ignoré, et Chromium réduit le graphe WebAudio au silence
+      // (« MediaElementAudioSourceNode outputs zeroes due to CORS »).
+      const media = document.createElement('audio');
+      media.crossOrigin = 'anonymous';
+
+      const ws = WaveSurfer.create({
+        container: containerRef.current!,
+        media,
+        // Une forme d'onde par voie de la source (mono = 1, stéréo = 2…) :
+        // la présence du tableau active l'éclatement, les voies au-delà de sa
+        // longueur utilisent les options de base.
+        splitChannels: [{}],
+        height: 96,
+        waveColor: colors.wave,
+        progressColor: colors.progress,
+        cursorColor: colors.cursor,
+        barWidth: 2,
+        barGap: 1,
+        barRadius: 2,
+        url: convertFileSrc(audioPath),
+        ...(cached ? { peaks: cached.channels, duration: cached.duration } : {}),
+      });
+      const regions = RegionsPlugin.create();
+      ws.registerPlugin(regions);
+      regions.enableDragSelection({ color: colors.region });
+      wsRef.current = ws;
+      regionsRef.current = regions;
+
+      // Échelle de temps au-dessus de la forme d'onde (façon règle REAPER) :
+      // le plugin vit dans le conteneur défilant, elle suit zoom et défilement.
+      const timeline = Timeline.create({
+        height: 24,
+        insertPosition: 'beforebegin',
+        formatTimeCallback: formatDuration,
+        style: { color: colors.cursor, background: 'var(--bg-elev)' },
+      });
+      ws.registerPlugin(timeline);
+      timelineElRef.current =
+        (timeline as unknown as { timelineWrapper?: HTMLElement }).timelineWrapper ?? null;
+
+    // Réveil du contexte audio. Il peut rester suspendu (politique d'autoplay,
+    // changement ou débranchement du périphérique de sortie, veille…) : dans
+    // cet état l'élément média joue dans un graphe muet — ni son, ni vu-mètre.
+    const resumeCtx = () => {
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+    };
 
     // Chaîne d'écoute : source média -> gain (potar) -> analyseurs (vu-mètre,
     // une voie par canal) -> limiteur -> sortie. Le volume de l'élément média
@@ -155,11 +519,15 @@ export default function WaveformPlayer({
       setAnalysers([]);
     }
 
-    ws.on('play', () => {
-      // Reprendre le contexte si l'autoplay policy l'avait suspendu.
-      const ctx = audioCtxRef.current;
-      if (ctx && ctx.state === 'suspended') void ctx.resume();
-    });
+    // Réveil systématique au démarrage de la lecture, et à chaque changement
+    // d'état du contexte pendant qu'elle tourne.
+    ws.on('play', resumeCtx);
+    const onCtxStateChange = () => {
+      if (ws.isPlaying()) resumeCtx();
+    };
+    audioCtxRef.current?.addEventListener('statechange', onCtxStateChange);
+    ctxStateOffRef.current = () =>
+      audioCtxRef.current?.removeEventListener('statechange', onCtxStateChange);
 
     const select = (region: Region) => {
       selectedRegionRef.current = region;
@@ -181,12 +549,62 @@ export default function WaveformPlayer({
       region.play();
     });
 
-    ws.on('ready', () => {
+    ws.on('ready', async () => {
       setReady(true);
       setTotalTime(ws.getDuration());
+      // Reprise après remontage du lecteur (réparation du graphe audio).
+      if (initialTime > 0) ws.setTime(Math.min(initialTime, ws.getDuration()));
+      if (autoPlay) void ws.play().catch(() => {});
       const data = ws.getDecodedData();
       if (data) {
-        peaksRef.current = extractSignedPeaks(data, Math.min(1_000_000, Math.max(1, data.length)));
+        // Analyse et mise en cache seulement sans cache existant : trois
+        // mipmaps (~300/20/1 pics par seconde), facon REAPER.
+        if (peaksRef.current.length === 0) {
+          setBusyLabel('Calcul des crêtes…');
+          await nextPaint();
+          if (cancelled) return;
+          const analysisT0 = performance.now();
+          const divs = reapeaksDivs(data.sampleRate, data.length);
+          const tiers = extractPeakTiers(data, divs);
+          // Affichage : crête signée par seau à la résolution la plus fine.
+          peaksRef.current = tiers[0].max.map((max, c) => {
+            const min = tiers[0].min[c];
+            const signed = new Float32Array(max.length);
+            for (let i = 0; i < max.length; i++) {
+              signed[i] = Math.abs(max[i]) >= Math.abs(min[i]) ? max[i] : min[i];
+            }
+            return signed;
+          });
+          try {
+            const stat = await invoke<{ mtime: number; size: number }>('source_stat', { path: pathKey });
+            const file = buildReapeaks(divs, tiers, data.sampleRate, stat);
+            // Le conteneur complet part en POST peaks:// (chemin source encodé
+            // dans l'URL, corps = fichier) : sans en-tête personnalisé, pas de
+            // préflight CORS.
+            void fetch(convertFileSrc(pathKey, 'peaks'), { method: 'POST', body: file })
+              .then((resp) => {
+                if (!resp.ok) {
+                  throw new Error(`peaks:// POST ${resp.status}`);
+                }
+                // Le dossier peaks vient peut-être d'être créé : l'arbre de
+                // fichiers recharge le listing du dossier concerné.
+                const dir = pathKey.replace(/[\\/][^\\/]+$/, '');
+                if (dir && dir !== pathKey) {
+                  window.dispatchEvent(new CustomEvent('herbier:refresh-dir', { detail: dir }));
+                }
+              })
+              .catch((err) => {
+                // Cache indisponible : l'analyse restera refaite à chaque lecture.
+                console.warn('Sauvegarde du cache de pics impossible', err);
+              });
+          } catch {
+            // Source introuvable au stat : pas de cache, l'affichage reste bon.
+          }
+          setBusyLabel(null);
+          setAnalysisInfo(
+            `Crêtes : calcul en ${Math.max(1, Math.round(performance.now() - analysisT0))} ms, cache enregistré`,
+          );
+        }
         // Vu-mètre : un analyseur par voie (un analyseur seul downmixerait).
         const ctx = audioCtxRef.current;
         const gain = gainNodeRef.current;
@@ -211,6 +629,7 @@ export default function WaveformPlayer({
     ws.on('pause', () => setPlaying(false));
     ws.on('finish', () => setPlaying(false));
     ws.on('timeupdate', (t: number) => {
+      resumeCtx();
       setCurrentTime(t);
       const region = selectedRegionRef.current;
       if (loopRef.current && region && t >= region.end) {
@@ -230,31 +649,43 @@ export default function WaveformPlayer({
         void ws.play();
       }
     });
+  };
 
-    return () => {
-      registerPlayPause(null);
-      selectedRegionRef.current = null;
-      regionsRef.current = null;
+  void setup();
+
+  return () => {
+    cancelled = true;
+    registerPlayPause(null);
+    selectedRegionRef.current = null;
+    regionsRef.current = null;
+    timelineElRef.current = null;
+    ctxStateOffRef.current?.();
+    ctxStateOffRef.current = null;
+    gainNodeRef.current = null;
+    splitterRef.current?.disconnect();
+    splitterRef.current = null;
+    setAnalysers([]);
+    peaksRef.current = [];
+    appliedGainRef.current = 1;
+    setBusyLabel(null);
+    setAnalysisInfo(null);
+    if (nodesRef.current) {
+      nodesRef.current.source.disconnect();
+      nodesRef.current.limiter.disconnect();
+      nodesRef.current = null;
+    }
+    const ws = wsRef.current;
+    if (ws) {
       wsRef.current = null;
-      gainNodeRef.current = null;
-      splitterRef.current?.disconnect();
-      splitterRef.current = null;
-      setAnalysers([]);
-      peaksRef.current = [];
-      appliedGainRef.current = 1;
-      if (nodesRef.current) {
-        nodesRef.current.source.disconnect();
-        nodesRef.current.limiter.disconnect();
-        nodesRef.current = null;
-      }
-      setReady(false);
-      setPlaying(false);
-      setCurrentTime(0);
-      setTotalTime(0);
       ws.destroy();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioPath]);
+    }
+    setReady(false);
+    setPlaying(false);
+    setCurrentTime(0);
+    setTotalTime(0);
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [audioPath, sourcePath]);
 
   useEffect(() => {
     const colors = readThemeColors();
@@ -265,6 +696,9 @@ export default function WaveformPlayer({
     });
     for (const region of regionsRef.current?.getRegions() ?? []) {
       region.setOptions({ color: colors.region });
+    }
+    if (timelineElRef.current) {
+      timelineElRef.current.style.color = colors.cursor;
     }
   }, [theme]);
 
@@ -278,95 +712,291 @@ export default function WaveformPlayer({
     if (gainNodeRef.current) {
       gainNodeRef.current.gain.value = dbToGain(monitorDb);
     }
+    localStorage.setItem('herbier.monitorDb', String(monitorDb));
   }, [monitorDb]);
 
   /**
-   * La forme d'onde suit le potar : les crêtes extraites au chargement sont
-   * remises à l'échelle par le gain (écrêtage affiché à ±1) et redessinées.
+   * Redessine la forme d'onde avec le gain d'écoute et le zoom vertical
+   * appliqués aux crêtes extraites au chargement (écrêtage affiché à ±1).
+   * La position de défilement est préservée.
    */
+  const renderScaled = () => {
+    const ws = wsRef.current;
+    const peaks = peaksRef.current;
+    if (!ws || peaks.length === 0) return;
+    const gain = dbToGain(monitorDb) * vZoom;
+    if (Math.abs(gain - appliedGainRef.current) < 1e-6) return;
+    appliedGainRef.current = gain;
+    const channels = peaks.map((p) => {
+      const out = new Float32Array(p.length);
+      for (let i = 0; i < p.length; i++) {
+        const v = p[i] * gain;
+        out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+      }
+      return out;
+    });
+    const duration = ws.getDuration() || 0;
+    const decoded = ws.getDecodedData();
+    const scaledBuffer = {
+      duration,
+      length: channels[0].length,
+      sampleRate: decoded?.sampleRate ?? 48000,
+      numberOfChannels: channels.length,
+      getChannelData: (index: number) => channels[index],
+    } as unknown as AudioBuffer;
+    const renderer = (ws as unknown as { renderer?: { render: (d: AudioBuffer) => void } }).renderer;
+    const scroll = getScrollContainer(ws);
+    const prevLeft = scroll?.scrollLeft ?? 0;
+    renderer?.render(scaledBuffer);
+    const t = ws.getCurrentTime();
+    if (t > 0) ws.setTime(Math.min(t, duration));
+    if (scroll) scroll.scrollLeft = prevLeft;
+  };
+
   useEffect(() => {
     if (!ready) return;
-    const timer = window.setTimeout(() => {
-      const ws = wsRef.current;
-      const peaks = peaksRef.current;
-      if (!ws || peaks.length === 0) return;
-      const gain = dbToGain(monitorDb);
-      if (Math.abs(gain - appliedGainRef.current) < 1e-6) return;
-      appliedGainRef.current = gain;
-      const channels = peaks.map((p) => {
-        const out = new Float32Array(p.length);
-        for (let i = 0; i < p.length; i++) {
-          const v = p[i] * gain;
-          out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
-        }
-        return out;
-      });
-      const duration = ws.getDuration() || 0;
-      const decoded = ws.getDecodedData();
-      const scaledBuffer = {
-        duration,
-        length: channels[0].length,
-        sampleRate: decoded?.sampleRate ?? 48000,
-        numberOfChannels: channels.length,
-        getChannelData: (index: number) => channels[index],
-      } as unknown as AudioBuffer;
-      const renderer = (ws as unknown as { renderer?: { render: (d: AudioBuffer) => void } }).renderer;
-      renderer?.render(scaledBuffer);
-      const t = ws.getCurrentTime();
-      if (t > 0) ws.setTime(Math.min(t, duration));
-    }, 120);
+    const timer = window.setTimeout(renderScaled, 120);
     return () => window.clearTimeout(timer);
-  }, [monitorDb, ready]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitorDb, vZoom, ready]);
+
+  /** Zoom horizontal d'un facteur donné, ancré au centre de la vue. */
+  const hZoomStep = useCallback((factor: number) => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const duration = ws.getDuration();
+    const scroll = getScrollContainer(ws);
+    if (!duration || !scroll) return;
+    const fitPx = scroll.clientWidth / duration;
+    const curPx = scroll.scrollWidth / duration;
+    let next = curPx * factor;
+    if (next <= fitPx * 1.05) next = 0;
+    const centerTime = (scroll.scrollLeft + scroll.clientWidth / 2) / (curPx || 1);
+    ws.zoom(next);
+    const newPx = scroll.scrollWidth / duration;
+    scroll.scrollLeft = centerTime * newPx - scroll.clientWidth / 2;
+  }, []);
+
+  /**
+   * Contrôles souris façon REAPER : molette = défilement horizontal,
+   * Ctrl/Cmd + molette = zoom horizontal, Maj + molette = zoom vertical,
+   * Alt + clic gauche = remise à zéro des deux zooms.
+   */
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !ready) return;
+    const onWheel = (e: WheelEvent) => {
+      const ws = wsRef.current;
+      if (!ws) return;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        hZoomStep(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+      } else if (e.shiftKey) {
+        e.preventDefault();
+        setVZoom((z) => Math.min(MAX_V_ZOOM, Math.max(1, z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP))));
+      } else {
+        const scroll = getScrollContainer(ws);
+        if (scroll && scroll.scrollWidth > scroll.clientWidth) {
+          e.preventDefault();
+          scroll.scrollLeft += e.deltaY;
+        }
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !e.altKey) return;
+      e.preventDefault();
+      setVZoom(1);
+      wsRef.current?.zoom(0);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('mousedown', onMouseDown);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [ready, hZoomStep]);
+
+  /**
+   * Surveillance du graphe audio : si la lecture avance (le temps progresse)
+   * mais que tous les analyseurs restent à zéro numérique pendant 2 s, le
+   * graphe est mort (périphérique de sortie disparu, contexte muet…) — ni le
+   * son ni le vu-mètre ne reviendront. La seule réparation fiable est de
+   * reconstruire le graphe et le contexte : on demande le remontage.
+   * Garde-fous : il faut avoir entendu du son depuis le montage (un début de
+   * prise muet n'est pas une panne), et les fichiers quasi silencieux sont
+   * exclus (le vu-mètre ne bougerait pas de toute façon).
+   */
+  useEffect(() => {
+    if (!ready || analysers.length === 0 || !onGraphDead) return;
+    if (levels?.peakDbfs != null && levels.peakDbfs < -60) return;
+    let deadTicks = 0;
+    let lastTime = -1;
+    let staleTicks = 0;
+    let heard = false;
+    let fired = false;
+    const buf = new Float32Array(1024);
+    const timer = window.setInterval(() => {
+      const ws = wsRef.current;
+      if (!ws || !ws.isPlaying()) {
+        deadTicks = 0;
+        return;
+      }
+      const t = ws.getCurrentTime();
+      if (Math.abs(t - lastTime) < 1e-4) {
+        // Élément bloqué (mise en mémoire tampon) : pas un graphe mort.
+        staleTicks += 1;
+        if (staleTicks > 4) deadTicks = 0;
+        lastTime = t;
+        return;
+      }
+      staleTicks = 0;
+      lastTime = t;
+      let silent = true;
+      for (const an of analysers) {
+        an.getFloatTimeDomainData(buf);
+        for (let i = 0; i < buf.length; i++) {
+          if (buf[i] !== 0) {
+            silent = false;
+            break;
+          }
+        }
+        if (!silent) break;
+      }
+      if (!silent) {
+        heard = true;
+        deadTicks = 0;
+        return;
+      }
+      if (!heard) return;
+      deadTicks += 1;
+      if (deadTicks >= 8 && !fired) {
+        fired = true;
+        console.warn('Graphe audio muet pendant la lecture : remontage du lecteur.');
+        onGraphDead(t);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [ready, analysers, onGraphDead, levels]);
+
+  /**
+   * Changement de périphérique audio (REAPER en mode exclusif, casque
+   * branché ou débranché…) : la sortie WebAudio peut rester accrochée au
+   * périphérique disparu. Pendant la lecture, on reconstruit le graphe
+   * immédiatement plutôt que d'attendre la détection de silence.
+   */
+  useEffect(() => {
+    const md = navigator.mediaDevices;
+    if (!md || !onGraphDead) return;
+    let debounce = 0;
+    const onDeviceChange = () => {
+      const ws = wsRef.current;
+      if (!ws?.isPlaying()) return;
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => {
+        const w = wsRef.current;
+        if (w?.isPlaying()) {
+          console.warn('Périphérique audio changé pendant la lecture : remontage du lecteur.');
+          onGraphDead(w.getCurrentTime());
+        }
+      }, 300);
+    };
+    md.addEventListener('devicechange', onDeviceChange);
+    return () => {
+      window.clearTimeout(debounce);
+      md.removeEventListener('devicechange', onDeviceChange);
+    };
+  }, [onGraphDead]);
 
   const formatDb = (db: number) => (db > 0 ? `+${db.toFixed(1)}` : db.toFixed(1));
 
   return (
     <section className="flex gap-4 p-4 panel">
       <div className="flex-1 min-w-0 flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <button
-            className="btn btn-primary w-24"
-            onClick={() => wsRef.current?.playPause()}
+        <div className="flex items-center gap-2">
+          <TransportButton
+            onClick={() => {
+              const ws = wsRef.current;
+              if (!ws) return;
+              const region = selectedRegionRef.current;
+              ws.setTime(loopRef.current && region ? region.start : 0);
+            }}
+            title="Retour au début (début de la région si boucle)"
             disabled={!ready}
           >
-            {playing ? 'Pause' : 'Lecture'}
-          </button>
-          <span className="text-sm tabular-nums" style={{ color: 'var(--text-soft)' }}>
+            <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+          </TransportButton>
+          <TransportButton
+            onClick={() => {
+              const ws = wsRef.current;
+              if (ws) ws.setTime(Math.max(0, ws.getCurrentTime() - 2));
+            }}
+            title="Rembobiner 2 s"
+            disabled={!ready}
+          >
+            <path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z" />
+          </TransportButton>
+          <TransportButton
+            onClick={() => wsRef.current?.playPause()}
+            title="Lecture / Pause (Espace)"
+            primary
+            disabled={!ready}
+          >
+            {playing ? <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /> : <path d="M8 5v14l11-7z" />}
+          </TransportButton>
+          <TransportButton
+            onClick={() => {
+              const ws = wsRef.current;
+              if (!ws) return;
+              ws.pause();
+              const region = selectedRegionRef.current;
+              ws.setTime(loopRef.current && region ? region.start : 0);
+            }}
+            title="Stop et retour au début"
+            disabled={!ready}
+          >
+            <path d="M6 6h12v12H6z" />
+          </TransportButton>
+          <TransportButton
+            onClick={() => setLoopOn((v) => !v)}
+            title="Boucler la région"
+            active={loopOn}
+            disabled={!ready}
+          >
+            <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z" />
+          </TransportButton>
+          <span className="text-sm tabular-nums ml-2" style={{ color: 'var(--text-soft)' }}>
             {formatDuration(currentTime)} / {formatDuration(totalTime)}
           </span>
-          <label className="flex items-center gap-2 ml-4 text-sm" style={{ color: 'var(--text-soft)' }}>
-            <input
-              type="checkbox"
-              defaultChecked={loopRegion}
-              onChange={(e) => {
-                loopRef.current = e.target.checked;
-              }}
-            />
-            Boucler la région
-          </label>
           <div className="ml-auto flex items-center gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
-            <span>Zoom</span>
-            <input
-              type="range"
-              min={0}
-              max={200}
-              value={zoom}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setZoom(v);
-                wsRef.current?.zoom(v);
-              }}
-              className="w-36"
-            />
             <button className="btn" onClick={clearRegions} disabled={!ready} title="Effacer toutes les régions">
               Effacer régions
             </button>
           </div>
         </div>
-        <div ref={containerRef} className="min-h-[120px]" />
+        <div className="relative">
+          <div ref={containerRef} className="min-h-[120px]" />
+          {busyLabel && (
+            <div
+              className="absolute inset-0 flex items-center justify-center"
+              style={{ background: 'color-mix(in srgb, var(--bg) 70%, transparent)' }}
+            >
+              <div className="panel px-4 py-3 text-sm">
+                <div className="font-medium">Analyse du fichier</div>
+                <div style={{ color: 'var(--text-soft)' }}>{busyLabel}</div>
+              </div>
+            </div>
+          )}
+        </div>
+        {analysisInfo && (
+          <p className="text-xs tabular-nums" style={{ color: 'var(--text-soft)' }}>
+            {analysisInfo}
+          </p>
+        )}
         <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
           Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
-          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie).
+          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
+          défilement ; Ctrl/Cmd + molette : zoom horizontal ; Maj + molette : zoom vertical ; Alt + clic :
+          réinitialiser les zooms.
         </p>
       </div>
       <div

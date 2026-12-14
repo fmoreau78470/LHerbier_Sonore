@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::http::{Method, Request, Response, StatusCode};
+use percent_encoding::percent_decode_str;
 
 const AUDIO_EXTENSIONS: [&str; 7] = ["wav", "flac", "mp3", "aiff", "aif", "aifc", "ogg"];
 
@@ -123,7 +125,14 @@ fn probe_audio(path: String) -> Result<AudioMetadata, String> {
 }
 
 #[tauri::command]
-fn prepare_preview(path: String) -> Result<PreviewResult, String> {
+async fn prepare_preview(path: String) -> Result<PreviewResult, String> {
+    // La conversion AIFF -> WAV peut durer plusieurs secondes : hors du fil IPC.
+    tauri::async_runtime::spawn_blocking(move || prepare_preview_impl(path))
+        .await
+        .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+fn prepare_preview_impl(path: String) -> Result<PreviewResult, String> {
     let ext = Path::new(&path)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -202,7 +211,16 @@ fn is_directory(path: String) -> bool {
 /// (loudnorm) en une seule passe FFmpeg. Valeurs non finies (-inf, silence
 /// numérique) sont renvoyées en null.
 #[tauri::command]
-fn measure_levels(path: String) -> Result<LevelsResult, String> {
+async fn measure_levels(path: String) -> Result<LevelsResult, String> {
+    // Async : la passe ffmpeg (plusieurs secondes sur les longs fichiers)
+    // doit rester hors du fil IPC, sinon toutes les commandes et tous les
+    // protocoles de la webview sont bloqués pendant la mesure.
+    tauri::async_runtime::spawn_blocking(move || measure_levels_impl(path))
+        .await
+        .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+fn measure_levels_impl(path: String) -> Result<LevelsResult, String> {
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner", "-nostats", "-i", &path, "-map", "a:0",
@@ -266,6 +284,158 @@ fn list_drives() -> Vec<FolderEntry> {
     }
 }
 
+// --- Cache de pics, façon REAPER ---
+//
+// Les crêtes sont stockées à côté de l'audio, dans un dossier `peaks/`, sous
+// le nom <fichier>.reapeaks : même emplacement et même format conteneur que
+// REAPER (spec Cockos ReaPeaks v1.1/1.2). REAPER et l'application partagent
+// donc le même cache.
+//
+// Transport : protocole personnalisé `peaks://` (même mécanique que
+// `asset://`) plutôt que commandes IPC — les réponses brutes volumineuses
+// des commandes transitent par le canal d'événements de WebView2 et coûtent
+// plusieurs secondes au-delà de quelques centaines de kilo-octets, quand le
+// protocole sert les octets en flux. Le Rust ne fait que le portage des
+// octets et le stat de la source ; la façade connaît le conteneur et valide
+// mtime/taille.
+//   GET  peaks://localhost/<chemin source encodé> : renvoie le conteneur du
+//        cache avec le stat de la source en en-têtes X-Herbier-*.
+//   POST peaks://localhost/<chemin source encodé> : corps = conteneur
+//        ReaPeaks complet, écriture atomique dans le cache.
+
+/// Chemin du fichier de pics d'une source : peaks/<nom complet>.reapeaks
+/// dans le dossier du fichier audio (convention REAPER par défaut).
+fn peaks_path(src: &str) -> Result<PathBuf, String> {
+    let path = Path::new(src);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "chemin source sans dossier parent".to_string())?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "chemin source sans nom de fichier".to_string())?;
+    Ok(parent
+        .join("peaks")
+        .join(format!("{}.reapeaks", name.to_string_lossy())))
+}
+
+/// Réponse du protocole `peaks://` : lecture (GET) ou écriture (POST) du
+/// cache, à partir du chemin source encodé dans le chemin d'URL.
+fn peaks_protocol_response(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let reply = |status: StatusCode, extra: Vec<(&str, String)>, body: Vec<u8>| {
+        let mut builder = Response::builder()
+            .status(status)
+            .header("Access-Control-Allow-Origin", "*")
+            .header(
+                "Access-Control-Expose-Headers",
+                "X-Herbier-Mtime, X-Herbier-Size, X-Herbier-Read-Ms",
+            );
+        for (name, value) in extra {
+            builder = builder.header(name, value);
+        }
+        builder
+            .body(body)
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+    };
+    // Chemin source : encodé pourcentage dans le chemin d'URL (GET comme POST).
+    let encoded = request.uri().path().strip_prefix('/').unwrap_or("");
+    let source = percent_decode_str(encoded).decode_utf8_lossy().to_string();
+    let cache = if source.is_empty() {
+        None
+    } else {
+        peaks_path(&source).ok()
+    };
+    let Some(cache) = cache else {
+        return reply(StatusCode::BAD_REQUEST, Vec::new(), Vec::new());
+    };
+    match *request.method() {
+        Method::GET => {
+            let Some((mtime, size)) = source_meta(&source) else {
+                return reply(StatusCode::NOT_FOUND, Vec::new(), Vec::new());
+            };
+            let t0 = std::time::Instant::now();
+            match std::fs::read(&cache) {
+                Ok(data) => reply(
+                    StatusCode::OK,
+                    vec![
+                        ("X-Herbier-Mtime", (mtime as u32).to_string()),
+                        ("X-Herbier-Size", (size as u32).to_string()),
+                        ("X-Herbier-Read-Ms", t0.elapsed().as_millis().to_string()),
+                        ("Content-Type", "application/octet-stream".to_string()),
+                    ],
+                    data,
+                ),
+                Err(_) => reply(StatusCode::NOT_FOUND, Vec::new(), Vec::new()),
+            }
+        }
+        Method::POST => {
+            let payload = request.body();
+            // Le contenu doit ressembler à un conteneur ReaPeaks (RPKM/RPKN/RPKL).
+            if payload.len() < 18 || !payload.starts_with(b"RPK") {
+                return reply(StatusCode::BAD_REQUEST, Vec::new(), Vec::new());
+            }
+            if let Some(dir) = cache.parent() {
+                if let Err(e) = std::fs::create_dir_all(dir) {
+                    return reply(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Vec::new(),
+                        format!("création du dossier peaks impossible : {e}").into_bytes(),
+                    );
+                }
+            }
+            // Écriture atomique : fichier temporaire puis renommage.
+            let tmp = cache.with_extension("tmp");
+            if let Err(e) = std::fs::write(&tmp, payload) {
+                return reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Vec::new(),
+                    format!("écriture du cache impossible : {e}").into_bytes(),
+                );
+            }
+            if let Err(e) = std::fs::rename(&tmp, &cache) {
+                return reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Vec::new(),
+                    format!("renommage du cache impossible : {e}").into_bytes(),
+                );
+            }
+            reply(StatusCode::NO_CONTENT, Vec::new(), Vec::new())
+        }
+        _ => reply(StatusCode::METHOD_NOT_ALLOWED, Vec::new(), Vec::new()),
+    }
+}
+
+/// Stat de la source au format de l'en-tête ReaPeaks : mtime en secondes et
+/// taille en octets, tronqués aux 32 bits bas (champs de validité du
+/// conteneur, comparés tels quels par REAPER comme par la façade).
+#[derive(Serialize)]
+pub struct SourceStat {
+    pub mtime: u32,
+    pub size: u32,
+}
+
+#[tauri::command]
+fn source_stat(path: String) -> Result<SourceStat, String> {
+    let (mtime, size) = source_meta(&path).ok_or_else(|| "fichier source introuvable".to_string())?;
+    Ok(SourceStat {
+        mtime: mtime as u32,
+        size: size as u32,
+    })
+}
+
+/// (mtime en secondes, taille en octets) de la source, pour l'invalidation.
+fn source_meta(path: &str) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((mtime, meta.len()))
+}
+
+
 /// Mesure le pic (max_volume) du segment en dB via le filtre volumedetect.
 fn measure_peak_db(src: &str, start: f64, end: f64) -> Result<f64, String> {
     let output = Command::new("ffmpeg")
@@ -292,7 +462,14 @@ fn measure_peak_db(src: &str, start: f64, end: f64) -> Result<f64, String> {
 }
 
 #[tauri::command]
-fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
+async fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
+    // Export ffmpeg (mesure du pic + encodage) : hors du fil IPC.
+    tauri::async_runtime::spawn_blocking(move || export_region_impl(request))
+        .await
+        .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     let duration = request.end_sec - request.start_sec;
     if duration <= 0.0 {
         return Err("la région sélectionnée est vide".to_string());
@@ -369,6 +546,13 @@ fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("peaks", |_ctx, request, responder| {
+            // Lecture/écriture disque hors du fil de la webview.
+            std::thread::spawn(move || {
+                let resp = peaks_protocol_response(&request);
+                responder.respond(resp);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             probe_audio,
             prepare_preview,
@@ -376,6 +560,7 @@ pub fn run() {
             is_directory,
             list_drives,
             measure_levels,
+            source_stat,
             export_region
         ])
         .run(tauri::generate_context!())

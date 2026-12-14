@@ -46,11 +46,13 @@ LHerbier_Sonore/
         ├── main.rs
         └── lib.rs              # Commandes : probe_audio, prepare_preview, list_dir,
                                 # is_directory, list_drives, measure_levels,
-                                # export_region (FFmpeg)
+                                # source_stat, export_region (FFmpeg)
+                                # + protocole peaks:// (cache ReaPeaks)
 ```
 
-## Fonctionnalités (v0.1.1)
+## Fonctionnalités (v0.1.2)
 
+- **Cache de pics instantané (façon REAPER)** : à la première analyse, les crêtes de chaque fichier audio sont écrites au format ReaPeaks de REAPER dans `peaks/<fichier>.reapeaks`, **à côté de la source** — le cache est donc partagé avec REAPER, qui le lit et l'exploite tel quel. Aux lectures suivantes, la forme d'onde s'affiche **instantanément**, sans décodage (transport via les protocoles `asset://`/`peaks://`, écriture atomique). Le cache est invalidé automatiquement si la source change (date de modification ou taille).
 - **Explorateur de fichiers** : le panneau latéral est une arborescence complète façon Explorateur Windows / Finder — racine « Poste de travail », disques puis dossiers dépliables avec chargement paresseux dossier par dossier ; seuls les fichiers audio (WAV, FLAC, MP3, AIFF, OGG) sont listés. Le **dernier dossier exploré est mémorisé** et rouvert au démarrage (oublié automatiquement si le disque a disparu).
 - **Import et écoute** : glisser-déposer d'un **dossier** (déplie l'arborescence vers lui) ou de fichiers audio ; sélection dans l'arbre ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec Espace (lecture/pause, inopérante dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
 - **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés dans la zone vu-mètre/potar de la preview.
@@ -136,6 +138,13 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.2 — Cache de pics partagé avec REAPER, réactivité et fiabilité (14 décembre 2026)
+
+- **Cache de pics au format ReaPeaks, à côté des sources** : les crêtes signées extraites à l'analyse (trois mipmaps ~300/20/1 pics par seconde, paires max/min i16) sont écrites dans `peaks/<fichier>.reapeaks` à côté du fichier audio, au conteneur standard de REAPER (v1.0 « RPKM », v1.1 « RPKN », v1.2 « RPKL » en encodage large domaine reconnu) : REAPER et l'application partagent le même cache. Écriture atomique via le protocole personnalisé `peaks://` (fichier temporaire puis renommage, en-tête portant mtime et taille de la source) ; lecture via `asset://` après un stat `source_stat` qui sert aussi de clé d'invalidation — la forme d'onde s'affiche instantanément sans décodage quand le cache existe et correspond à la source.
+- **Réactivité : plus de blocage à l'ouverture des fichiers** : les commandes Rust longues (`measure_levels` — mesure dBFS/LUFS-I par FFmpeg sur tout le fichier, `prepare_preview` — conversion AIFF, `export_region`) sont désormais asynchrones (`spawn_blocking`). Sur Windows, une commande IPC synchrone s'exécutait sur le fil principal de WebView2 et bloquait **toutes** les requêtes de la webview (IPC comme protocoles personnalisés) : l'affichage d'un fichier attendait la fin de la mesure ffmpeg du fichier précédent (plusieurs secondes). Le blocage disparaît ; les mesures partent toujours en tâche de fond.
+- **Arborescence réactive au cache** : quand le lecteur crée le sous-dossier `peaks/` après une première analyse, l'explorateur recharge le listing du dossier concerné (événement `herbier:refresh-dir`) et affiche le nouveau sous-dossier sans intervention.
+- **Correction** : la mémorisation du dernier dossier exploré était aléatoire — le calcul de « ouverture vs fermeture » était fait dans le *updater* de `setState`, que React évalue de façon différée ou anticipée selon le batching. Il est désormais calculé depuis l'état courant du rendu ; chaque dossier déplié est mémorisé de façon fiable (fin du phénomène « c'est le dernier disque qui est retenu »).
 
 ### 0.1.1 — Explorateur, niveaux et gain d'écoute (14 décembre 2025)
 

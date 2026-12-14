@@ -98,6 +98,20 @@ export default function FileTree({ selectedPath, revealPath, onSelect }: FileTre
       .catch((err) => setError(`Lecteurs illisibles : ${String(err)}`));
   }, []);
 
+  // Le dossier peaks est créé en tâche de fond par le lecteur après la
+  // première analyse : sur événement, le listing du dossier concerné est
+  // invalidé et rechargé (l'arborescence reflète le nouveau sous-dossier).
+  useEffect(() => {
+    const onRefresh = (e: Event) => {
+      const dir = (e as CustomEvent<string>).detail;
+      if (!dir || !listingsRef.current[dir]) return;
+      delete listingsRef.current[dir];
+      void fetchListing(dir);
+    };
+    window.addEventListener('herbier:refresh-dir', onRefresh);
+    return () => window.removeEventListener('herbier:refresh-dir', onRefresh);
+  }, [fetchListing]);
+
   const reveal = useCallback(
     async (target: string, includeSelf: boolean) => {
       const chain = getAncestors(target, includeSelf);
@@ -137,15 +151,14 @@ export default function FileTree({ selectedPath, revealPath, onSelect }: FileTre
   }, [revealPath, reveal]);
 
   const toggleFolder = (path: string) => {
-    let opening = false;
+    // État courant du rendu (le updater de setState est évalué de façon
+    // différée : il ne faut pas y calculer `opening`, sinon la mémorisation
+    // devient aléatoire selon le batching React).
+    const opening = !expanded.has(path);
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-        opening = true;
-      }
+      if (opening) next.add(path);
+      else next.delete(path);
       return next;
     });
     if (path !== ROOT_KEY) {
@@ -156,6 +169,10 @@ export default function FileTree({ selectedPath, revealPath, onSelect }: FileTre
 
   const renderFile = (file: FileEntry, depth: number) => {
     const isSel = file.path === selectedPath;
+    // Extension rendue à part, en couleur atténuée, pour la lisibilité.
+    const dot = file.name.lastIndexOf('.');
+    const base = dot > 0 ? file.name.slice(0, dot) : file.name;
+    const ext = dot > 0 ? file.name.slice(dot) : '';
     return (
       <li key={file.path}>
         <button
@@ -168,7 +185,8 @@ export default function FileTree({ selectedPath, revealPath, onSelect }: FileTre
           title={file.path}
           onClick={() => onSelect(file)}
         >
-          {file.name}
+          {base}
+          {ext && <span style={{ color: isSel ? undefined : 'var(--text-faint)' }}>{ext}</span>}
         </button>
       </li>
     );
