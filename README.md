@@ -54,7 +54,7 @@ LHerbier_Sonore/
 ## Fonctionnalités (v0.1.4)
 
 - **Cache de pics instantané (façon REAPER)** : à la première analyse, les crêtes de chaque fichier audio sont écrites au format ReaPeaks de REAPER dans `peaks/<fichier>.reapeaks`, **à côté de la source** — le cache est donc partagé avec REAPER, qui le lit et l'exploite tel quel. Aux lectures suivantes, la forme d'onde s'affiche **instantanément**, sans décodage (transport via les protocoles `asset://`/`peaks://`, écriture atomique). Le cache est invalidé automatiquement si la source change (date de modification ou taille).
-- **Bibliothèque par dossiers mémorisés** : déposez (ou ouvrez) un ou plusieurs dossiers — ils sont mémorisés et **re-balayés au démarrage** (commande `scan_files`, sous-dossiers inclus, fichiers audio uniquement) ; les fichiers isolés déposés en direct sont mémorisés tels quels. La liste, groupée par dossier, persiste d'une session à l'autre.
+- **Bibliothèque par dossiers mémorisés** : déposez (ou ouvrez) un ou plusieurs dossiers — ils sont mémorisés et **re-balayés au démarrage** (commande `scan_files`, sous-dossiers inclus, fichiers audio uniquement) ; les fichiers isolés déposés en direct sont mémorisés tels quels et **retirables un à un** (bouton `×` sur la ligne, retrait aussi de la mémorisation). Quand la liste ne montre plus aucun fichier (tout effacé, dernier dossier retiré…), la **zone de lecture se vide** : lecteur démonté, lecture arrêtée, métadonnées, niveaux et région réinitialisés. La liste, groupée par dossier, persiste d'une session à l'autre.
 - **Import et écoute** : glisser-déposer de dossiers et de fichiers audio ; métadonnées techniques (durée, échantillonnage, profondeur de bits, canaux) ; forme d'onde interactive avec **timeline au-dessus** (plugin timeline de wavesurfer, zone jouée et curseur alignés sur la bande), Espace (lecture/pause, inopérant dans les champs de saisie), zoom, boucle de région. Les AIFF sont convertis à la volée en WAV temporaire pour la pré-écoute.
 - **Panneau de sortie matériel** : au-dessus du vu-mètre, un bandeau cliquable affiche le **périphérique de sortie en cours** et ouvre un menu à la REAPER (« Périphérique audio ») listant le périphérique système et toutes les sorties Windows avec leurs **noms système** et leur nombre de voies (`(1-2 out)`), coche sur la sortie active. Le routage passe par `setSinkId` (WebAudio) ; le choix est mémorisé et réappliqué à chaque chargement, les erreurs de routage s'affichent sous le bandeau. Côté Rust, `list_output_devices` (cpal) fournit les noms système ; l'app pré-accorde la permission média dans le profil WebView2 pour que Chromium expose les deviceIds même sans microphone sur la machine.
 - **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés sous le panneau de sortie.
@@ -143,6 +143,11 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.7 — Liste de fichiers : retrait individuel et zone de lecture vidée (15 décembre 2026)
+
+- **Retrait individuel des fichiers déposés** : chaque fichier isolé déposé en direct (hors dossiers balayés) affiche un bouton `×` — un clic le retire de la liste et de la mémorisation (`herbier.extraFiles`), il ne revient pas au prochain démarrage. Les fichiers issus des dossiers balayés restent gérés par les puces de dossier.
+- **Zone de lecture vidée quand la liste est vide** : quand plus aucun fichier n'est visible (tout effacé, dernier dossier retiré…), le lecteur est démonté — lecture arrêtée, forme d'onde, vu-mètre, métadonnées, niveaux, région et erreurs de chargement réinitialisés ; le panneau central retrouve son message d'accueil (`FileList` signale l'état vide à `App` via `onListEmpty`).
 
 ### 0.1.6 — Clic et boucle sur la forme d'onde, région unique, nom de fichier complété (15 décembre 2026)
 

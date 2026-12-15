@@ -99,6 +99,17 @@ export default function App() {
       });
   }, []);
 
+  /** Liste de fichiers vide : la zone de lecture se vide (aucun montage résiduel). */
+  const clearPlayback = useCallback(() => {
+    setAudioPath(null);
+    setSourcePath(null);
+    setMetadata(null);
+    setLevels(null);
+    setRegion(null);
+    setLoadError(null);
+    setResumePlayback(null);
+  }, []);
+
   /**
    * Le graphe WebAudio ne rend plus alors que la lecture avance
    * (périphérique de sortie disparu, contexte muet…) : le seul remède fiable
@@ -178,6 +189,7 @@ export default function App() {
           selectedPath={metadata?.filePath ?? null}
           processedPaths={processedFiles}
           onSelect={onSelectFile}
+          onListEmpty={clearPlayback}
           registerRefresh={(fn) => {
             refreshRef.current = fn;
           }}

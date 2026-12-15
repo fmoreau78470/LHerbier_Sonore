@@ -64,6 +64,9 @@ interface FileListProps {
   onSelect: (file: FileEntry, play?: boolean) => void;
   /** Enregistre une fonction de rafraîchissement (re-balayage des dossiers). */
   registerRefresh?: (fn: () => void) => void;
+  /** Plus aucun fichier visible (tout effacé, dernier dossier retiré…) :
+   *  la zone de lecture doit se vider. */
+  onListEmpty?: () => void;
 }
 
 export default function FileList({
@@ -71,6 +74,7 @@ export default function FileList({
   processedPaths,
   onSelect,
   registerRefresh,
+  onListEmpty,
 }: FileListProps) {
   // Dossiers déposés (mémorisés, re-balayés au démarrage) et fichiers audio
   // isolés déposés en direct (mémorisés tels quels).
@@ -86,6 +90,7 @@ export default function FileList({
   const unlistenRef = useRef<(() => void) | null>(null);
 
   const files = useMemo(() => mergeFiles([scanned, extraFiles]), [scanned, extraFiles]);
+  const extraPathSet = useMemo(() => new Set(extraFiles.map((f) => f.path)), [extraFiles]);
 
   // La liste étant triée par chemin, les groupes de dossiers sont contigus :
   // un nouvel en-tête dès que le dossier parent change.
@@ -129,6 +134,14 @@ export default function FileList({
     registerRefresh?.(() => void scanRoots(rootsRef.current));
   }, [registerRefresh, scanRoots]);
 
+  // Plus aucun fichier visible (tout effacé, dernier dossier retiré…) :
+  // signale à App de vider la zone de lecture.
+  useEffect(() => {
+    if (roots.length === 0 && extraFiles.length === 0 && scanned.length === 0) {
+      onListEmpty?.();
+    }
+  }, [roots, extraFiles, scanned, onListEmpty]);
+
   /** Ajoute des dossiers à la zone (dédupe), mémorise et re-balaye. */
   const addRoots = (dirs: string[]) => {
     const next = mergePaths(roots, dirs);
@@ -149,6 +162,16 @@ export default function FileList({
   const addFiles = (paths: string[]) => {
     const entries: FileEntry[] = paths.map((path) => ({ name: baseName(path), path }));
     const next = mergeFiles([extraFiles, entries]);
+    setExtraFiles(next);
+    localStorage.setItem(
+      EXTRA_FILES_KEY,
+      JSON.stringify(next.map((f) => f.path)),
+    );
+  };
+
+  /** Retire un fichier déposé en direct de la liste (et de la mémorisation). */
+  const removeFile = (path: string) => {
+    const next = extraFiles.filter((f) => f.path !== path);
     setExtraFiles(next);
     localStorage.setItem(
       EXTRA_FILES_KEY,
@@ -219,14 +242,17 @@ export default function FileList({
     const isProcessed = (processedPaths ?? []).some(
       (p) => p.toLowerCase() === file.path.toLowerCase(),
     );
+    // Les fichiers déposés en direct (hors dossiers balayés) peuvent être
+    // retirés un à un de la liste.
+    const removable = extraPathSet.has(file.path);
     // Extension rendue à part, en couleur atténuée, pour la lisibilité.
     const dot = file.name.lastIndexOf('.');
     const base = dot > 0 ? file.name.slice(0, dot) : file.name;
     const ext = dot > 0 ? file.name.slice(dot) : '';
     return (
-      <li key={file.path}>
+      <li key={file.path} className="flex items-center gap-1">
         <button
-          className="w-full text-left px-2 py-1 rounded-md text-sm"
+          className="w-full text-left px-2 py-1 rounded-md text-sm min-w-0"
           style={{
             paddingLeft: 20,
             background: isSel ? 'var(--accent-soft)' : 'transparent',
@@ -252,6 +278,17 @@ export default function FileList({
             )}
           </span>
         </button>
+        {removable && (
+          <button
+            type="button"
+            className="shrink-0 px-1.5 py-1 rounded-md text-sm"
+            style={{ color: 'var(--text-faint)' }}
+            title="Retirer ce fichier de la liste"
+            onClick={() => removeFile(file.path)}
+          >
+            ×
+          </button>
+        )}
       </li>
     );
   };
