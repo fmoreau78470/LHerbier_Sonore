@@ -5,7 +5,7 @@ import Spectrogram from 'wavesurfer.js/dist/plugins/spectrogram.esm.js';
 import Timeline from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { formatDuration } from '../utils/ucsHelpers';
-import OutputPanel from './OutputPanel';
+import OutputPanel, { LedMeter } from './OutputPanel';
 import type { AudioLevels } from '../types';
 
 export interface RegionSelection {
@@ -618,6 +618,22 @@ export default function WaveformPlayer({
   const outputDeviceIdRef = useRef(outputDeviceId);
   const [sinkError, setSinkError] = useState<string | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  // Réglages « Interface » du rack audio : hauteur du vu-mètre et mode
+  // palette flottante. Resynchronisés quand les Paramètres changent.
+  const clampMeterHeight = (v: number) => (Number.isFinite(v) && v >= 120 && v <= 280 ? Math.round(v) : 168);
+  const [meterHeight, setMeterHeight] = useState(() => clampMeterHeight(Number(localStorage.getItem('herbier.meterHeight'))));
+  const [rackFloating, setRackFloating] = useState(() => localStorage.getItem('herbier.rackFloating') === '1');
+  useEffect(() => {
+    const sync = () => {
+      setMeterHeight(clampMeterHeight(Number(localStorage.getItem('herbier.meterHeight'))));
+      setRackFloating(localStorage.getItem('herbier.rackFloating') === '1');
+    };
+    window.addEventListener('herbier:settings', sync);
+    return () => window.removeEventListener('herbier:settings', sync);
+  }, []);
+  // Libellés des voies au-dessus des barres : G / D en stéréo, numéros au-delà.
+  const channelLabels =
+    analysers.length === 2 ? ['G', 'D'] : analysers.length > 2 ? analysers.map((_, i) => String(i + 1)) : [];
   const hpfNodeRef = useRef<BiquadFilterNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
@@ -1781,17 +1797,29 @@ export default function WaveformPlayer({
             )}
           </div>
         </div>
-        <div className="relative">
-          <div ref={containerRef} className="min-h-[120px]" />
-          {busyLabel && (
-            <div
-              className="absolute inset-0 flex items-center justify-center"
-              style={{ background: 'color-mix(in srgb, var(--bg) 70%, transparent)' }}
-            >
-              <div className="panel px-4 py-3 text-sm">
-                <div className="font-medium">Analyse du fichier</div>
-                <div style={{ color: 'var(--text-soft)' }}>{busyLabel}</div>
+        <div className="flex gap-3 items-stretch">
+          <div className="relative flex-1 min-w-0">
+            <div ref={containerRef} className="min-h-[120px]" />
+            {busyLabel && (
+              <div
+                className="absolute inset-0 flex items-center justify-center"
+                style={{ background: 'color-mix(in srgb, var(--bg) 70%, transparent)' }}
+              >
+                <div className="panel px-4 py-3 text-sm">
+                  <div className="font-medium">Analyse du fichier</div>
+                  <div style={{ color: 'var(--text-soft)' }}>{busyLabel}</div>
+                </div>
               </div>
+            )}
+          </div>
+          {analysers.length > 0 && (
+            <div className="flex flex-col justify-center shrink-0">
+              <LedMeter
+                analysers={analysers}
+                theme={theme}
+                height={meterHeight}
+                labels={channelLabels}
+              />
             </div>
           )}
         </div>
@@ -1808,8 +1836,6 @@ export default function WaveformPlayer({
         style={{ borderLeft: '1px solid var(--border)', paddingLeft: 16 }}
       >
         <OutputPanel
-          analysers={analysers}
-          theme={theme}
           monitorDb={monitorDb}
           onMonitorChange={setMonitorDb}
           monitorHighPassHz={monitorHighPassHz}
@@ -1827,21 +1853,10 @@ export default function WaveformPlayer({
           outputDeviceId={outputDeviceId}
           onOutputDeviceChange={setOutputDeviceId}
           sinkError={sinkError}
+          floating={rackFloating}
+          peakDbfs={levels?.peakDbfs ?? null}
+          lufsI={levels?.lufsI ?? null}
         />
-        <div className="text-xs leading-relaxed text-center" style={{ color: 'var(--text-soft)' }}>
-          <div>
-            <span style={{ color: 'var(--text-faint)' }}>Peak </span>
-            <span className="tabular-nums">
-              {levels?.peakDbfs != null ? `${levels.peakDbfs.toFixed(1)} dBFS` : '…'}
-            </span>
-          </div>
-          <div>
-            <span style={{ color: 'var(--text-faint)' }}>LUFS-I </span>
-            <span className="tabular-nums">
-              {levels?.lufsI != null ? `${levels.lufsI.toFixed(1)} LUFS` : '…'}
-            </span>
-          </div>
-        </div>
       </div>
     </section>
   );

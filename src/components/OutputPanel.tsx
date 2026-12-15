@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 import Knob from './Knob';
@@ -17,9 +17,6 @@ const METER_HEIGHT = 168;
 const AMBER = '#d9c08f';
 
 interface OutputPanelProps {
-  /** Un analyseur par voie de la source ; chaque voie a sa colonne de LED. */
-  analysers: AnalyserNode[];
-  theme: 'dark' | 'light';
   /** Gain d'écoute courant, en dB. */
   monitorDb: number;
   onMonitorChange: (db: number) => void;
@@ -43,6 +40,11 @@ interface OutputPanelProps {
   onOutputDeviceChange: (deviceId: string) => void;
   /** Erreur du routage de sortie (setSinkId), affichée sous le bandeau. */
   sinkError?: string | null;
+  /** Rack en palette flottante déplaçable et repliable. */
+  floating: boolean;
+  /** Niveaux mesurés du fichier, affichés en pied de rack. */
+  peakDbfs: number | null;
+  lufsI: number | null;
 }
 
 function readColors() {
@@ -63,7 +65,18 @@ function readColors() {
 /* Vu-mètre à barres : une barre segmentée par voie de la source.      */
 /* ------------------------------------------------------------------ */
 
-function LedMeter({ analysers, theme }: { analysers: AnalyserNode[]; theme: 'dark' | 'light' }) {
+export function LedMeter({
+  analysers,
+  theme,
+  height = METER_HEIGHT,
+  labels,
+}: {
+  analysers: AnalyserNode[];
+  theme: 'dark' | 'light';
+  height?: number;
+  /** Libellé affiché au-dessus de chaque barre (p. ex. G / D en stéréo). */
+  labels?: string[];
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const analysersRef = useRef<AnalyserNode[]>(analysers);
   const peaksRef = useRef<number[]>([]);
@@ -174,7 +187,23 @@ function LedMeter({ analysers, theme }: { analysers: AnalyserNode[]; theme: 'dar
   }, [theme]);
 
   const width = Math.max(BAR_WIDTH, analysers.length * (BAR_WIDTH + BAR_GAP) - BAR_GAP) + 26;
-  return <canvas ref={canvasRef} style={{ width, height: METER_HEIGHT }} aria-label="Vu-mètre" />;
+  return (
+    <div className="flex flex-col items-center" style={{ width }}>
+      {labels && labels.length > 0 && (
+        <div className="flex text-[9px] leading-none mb-1" style={{ color: 'var(--text-faint)' }}>
+          {labels.map((l, i) => (
+            <span
+              key={i}
+              style={{ width: BAR_WIDTH, marginRight: i < labels.length - 1 ? BAR_GAP : 0, textAlign: 'center' }}
+            >
+              {l}
+            </span>
+          ))}
+        </div>
+      )}
+      <canvas ref={canvasRef} style={{ width, height }} aria-label="Vu-mètre" />
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -416,8 +445,6 @@ interface DeviceChoice {
 }
 
 export default function OutputPanel({
-  analysers,
-  theme,
   monitorDb,
   onMonitorChange,
   monitorHighPassHz,
@@ -432,6 +459,9 @@ export default function OutputPanel({
   outputDeviceId,
   onOutputDeviceChange,
   sinkError,
+  floating,
+  peakDbfs,
+  lufsI,
 }: OutputPanelProps) {
   const [open, setOpen] = useState(false);
   const [devices, setDevices] = useState<DeviceChoice[]>([]);
@@ -508,6 +538,44 @@ export default function OutputPanel({
     ? selected.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || selected.name
     : 'Haut-parleur';
 
+  // Palette flottante : repli et position mémorisés.
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('herbier.rackCollapsed') === '1');
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
+    try {
+      const p = JSON.parse(localStorage.getItem('herbier.rackPos') ?? 'null');
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return p;
+    } catch {
+      // Position absente ou corrompue : défaut ci-dessous.
+    }
+    return { x: Math.max(8, window.innerWidth - 230), y: 96 };
+  });
+  const dragRef = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
+
+  const onGripDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    dragRef.current = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y };
+  };
+  const onGripMove = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    setPos({
+      x: Math.min(Math.max(0, d.x + e.clientX - d.px), Math.max(0, window.innerWidth - 80)),
+      y: Math.min(Math.max(0, d.y + e.clientY - d.py), Math.max(0, window.innerHeight - 40)),
+    });
+  };
+  const onGripUp = () => {
+    dragRef.current = null;
+    setPos((p) => {
+      localStorage.setItem('herbier.rackPos', JSON.stringify(p));
+      return p;
+    });
+  };
+  const toggleCollapsed = () =>
+    setCollapsed((c) => {
+      localStorage.setItem('herbier.rackCollapsed', c ? '0' : '1');
+      return !c;
+    });
+
   useEffect(() => {
     if (!open) return;
     void listDevices();
@@ -518,100 +586,26 @@ export default function OutputPanel({
     return () => document.removeEventListener('pointerdown', onDown);
   }, [open, listDevices]);
 
-  return (
-    <div
-      className="flex flex-col items-center"
-      style={{ border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg)', overflow: 'visible' }}
-    >
-      <div ref={wrapRef} style={{ position: 'relative', width: '100%' }}>
-        <button
-          className="text-[11px]"
-          onClick={() => setOpen((o) => !o)}
-          title={selected ? selected.name : 'Choisir le périphérique de sortie'}
-          style={{
-            width: '100%',
-            padding: '4px 8px',
-            background: 'var(--bg-elev)',
-            border: 'none',
-            borderBottom: '1px solid var(--border)',
-            borderRadius: '6px 6px 0 0',
-            color: AMBER,
-            letterSpacing: '0.06em',
-            cursor: 'pointer',
-            textAlign: 'center',
-          }}
-        >
-          {headerLabel} ▾
-        </button>
-        {open && (
-          <div
-            className="text-xs"
-            style={{
-              position: 'absolute',
-              top: '100%',
-              right: 0,
-              minWidth: 260,
-              zIndex: 60,
-              maxHeight: 260,
-              overflowY: 'auto',
-              padding: 4,
-              background: 'var(--bg-elev)',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
-            }}
-          >
-            <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '2px 8px 6px' }}>
-              Périphérique audio
-            </div>
-            {!devices.some((d) => d.selectable && d.id !== '') && (
-              <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '0 8px 6px' }}>
-                Noms de périphériques indisponibles : seul le périphérique système est routable.
-              </div>
-            )}
-            {devices.map((d) => {
-              const active = d.selectable && (d.id ? d.id === outputDeviceId : outputDeviceId === '');
-              const suffix = d.channels > 1 ? ` (1-${d.channels} out)` : '';
-              return (
-                <button
-                  key={d.id || 'default'}
-                  onClick={() => d.selectable && select(d.id)}
-                  title={d.name}
-                  disabled={!d.selectable}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '5px 8px',
-                    background: active ? 'color-mix(in srgb, var(--accent-strong) 18%, transparent)' : 'transparent',
-                    color: active ? 'var(--accent-strong)' : d.selectable ? 'var(--text-soft)' : 'var(--text-faint)',
-                    border: 'none',
-                    borderRadius: 4,
-                    cursor: d.selectable ? 'pointer' : 'default',
-                    overflowWrap: 'anywhere',
-                  }}
-                >
-                  <span style={{ flex: 1 }}>
-                    {d.name}
-                    {suffix}
-                  </span>
-                  {active && <span aria-hidden>✓</span>}
-                </button>
-              );
-            })}
-          </div>
-        )}
+  const levelsFooter = (
+    <div className="text-xs leading-relaxed text-center py-2 w-full" style={{ borderTop: '1px solid var(--border)' }}>
+      <div>
+        <span style={{ color: 'var(--text-faint)' }}>Peak </span>
+        <span className="tabular-nums">{peakDbfs != null ? `${peakDbfs.toFixed(1)} dBFS` : '…'}</span>
       </div>
+      <div>
+        <span style={{ color: 'var(--text-faint)' }}>LUFS-I </span>
+        <span className="tabular-nums">{lufsI != null ? `${lufsI.toFixed(1)} LUFS` : '…'}</span>
+      </div>
+    </div>
+  );
+
+  const rackBody = (
+    <>
       {sinkError && (
         <div className="text-[10px] px-2" style={{ color: 'var(--danger)', padding: '4px 8px' }}>
           {sinkError}
         </div>
       )}
-      <div className="py-2">
-        <LedMeter analysers={analysers} theme={theme} />
-      </div>
       <div style={{ borderTop: '1px solid var(--border)', width: '100%' }} className="py-2 flex justify-center">
         <LevelKnob valueDb={monitorDb} onChange={onMonitorChange} disabled={monitorDisabled} />
       </div>
@@ -642,6 +636,167 @@ export default function OutputPanel({
           </span>
         )}
       </div>
+      {levelsFooter}
+    </>
+  );
+
+  const deviceButton = (
+    <button
+      className="text-[11px]"
+      onClick={() => setOpen((o) => !o)}
+      title={selected ? selected.name : 'Choisir le périphérique de sortie'}
+      style={{
+        flex: 1,
+        minWidth: 0,
+        padding: '4px 8px',
+        background: 'transparent',
+        border: 'none',
+        color: AMBER,
+        letterSpacing: '0.06em',
+        cursor: 'pointer',
+        textAlign: 'center',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {headerLabel} ▾
+    </button>
+  );
+
+  const deviceMenu = open ? (
+    <div
+      className="text-xs"
+      style={{
+        position: 'absolute',
+        top: '100%',
+        right: 0,
+        minWidth: 260,
+        zIndex: 60,
+        maxHeight: 260,
+        overflowY: 'auto',
+        padding: 4,
+        background: 'var(--bg-elev)',
+        border: '1px solid var(--border)',
+        borderRadius: 6,
+        boxShadow: '0 6px 18px rgba(0,0,0,0.35)',
+      }}
+    >
+      <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '2px 8px 6px' }}>
+        Périphérique audio
+      </div>
+      {!devices.some((d) => d.selectable && d.id !== '') && (
+        <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '0 8px 6px' }}>
+          Noms de périphériques indisponibles : seul le périphérique système est routable.
+        </div>
+      )}
+      {devices.map((d) => {
+        const active = d.selectable && (d.id ? d.id === outputDeviceId : outputDeviceId === '');
+        const suffix = d.channels > 1 ? ` (1-${d.channels} out)` : '';
+        return (
+          <button
+            key={d.id || 'default'}
+            onClick={() => d.selectable && select(d.id)}
+            title={d.name}
+            disabled={!d.selectable}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              width: '100%',
+              textAlign: 'left',
+              padding: '5px 8px',
+              background: active ? 'color-mix(in srgb, var(--accent-strong) 18%, transparent)' : 'transparent',
+              color: active ? 'var(--accent-strong)' : d.selectable ? 'var(--text-soft)' : 'var(--text-faint)',
+              border: 'none',
+              borderRadius: 4,
+              cursor: d.selectable ? 'pointer' : 'default',
+              overflowWrap: 'anywhere',
+            }}
+          >
+            <span style={{ flex: 1 }}>
+              {d.name}
+              {suffix}
+            </span>
+            {active && <span aria-hidden>✓</span>}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
+
+  // Palette flottante : fixée à l'écran, déplaçable par la poignée, repliable
+  // sur sa seule barre de titre.
+  if (floating) {
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          left: pos.x,
+          top: pos.y,
+          width: 200,
+          zIndex: 80,
+          border: '1px solid var(--border)',
+          borderRadius: 6,
+          background: 'var(--bg)',
+          boxShadow: '0 10px 30px rgba(0,0,0,0.4)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            background: 'var(--bg-elev)',
+            borderBottom: '1px solid var(--border)',
+            borderRadius: '6px 6px 0 0',
+          }}
+        >
+          <span
+            onPointerDown={onGripDown}
+            onPointerMove={onGripMove}
+            onPointerUp={onGripUp}
+            title="Déplacer le rack"
+            style={{ cursor: 'grab', padding: '4px 7px', color: 'var(--text-faint)', userSelect: 'none', touchAction: 'none' }}
+          >
+            ⠿
+          </span>
+          <div ref={wrapRef} style={{ position: 'relative', flex: 1, display: 'flex' }}>
+            {deviceButton}
+            {deviceMenu}
+          </div>
+          <button
+            onClick={toggleCollapsed}
+            title={collapsed ? 'Déplier le rack' : 'Replier le rack'}
+            style={{ padding: '4px 8px', background: 'transparent', border: 'none', color: 'var(--text-faint)', cursor: 'pointer', fontSize: 11 }}
+          >
+            {collapsed ? '▸' : '▾'}
+          </button>
+        </div>
+        {!collapsed && rackBody}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex flex-col items-center"
+      style={{ border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg)', overflow: 'visible' }}
+    >
+      <div
+        ref={wrapRef}
+        style={{
+          position: 'relative',
+          width: '100%',
+          display: 'flex',
+          background: 'var(--bg-elev)',
+          borderBottom: '1px solid var(--border)',
+          borderRadius: '6px 6px 0 0',
+        }}
+      >
+        {deviceButton}
+        {deviceMenu}
+      </div>
+      {rackBody}
     </div>
   );
 }

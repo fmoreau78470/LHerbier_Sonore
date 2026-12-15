@@ -1,6 +1,6 @@
 [package]
 name = "lherbier-sonore"
-version = "0.1.12"
+version = "0.1.13"
 description = "Atelier d'écoute non destructif : découpe, normalisation et catalogage UCS en français"
 authors = ["Francis"]
 edition = "2021"
