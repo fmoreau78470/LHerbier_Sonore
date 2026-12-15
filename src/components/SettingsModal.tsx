@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import type { Normalization, OutputFormat } from '../types';
+import Knob from './Knob';
 
 interface SettingsModalProps {
   ucsRoot: string;
@@ -18,6 +19,20 @@ const FORMATS: { value: OutputFormat; label: string }[] = [
   { value: 'flac24', label: 'FLAC 24 bits' },
 ];
 
+/** Positions du potard NORM des exports (off = pas de normalisation). */
+const EXPORT_NORM_MODES: { value: 'off' | 'dbfs' | 'lufs'; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'dbfs', label: 'dBFS' },
+  { value: 'lufs', label: 'LUFS' },
+];
+
+/** Bornes du potard CIBLE des exports, en dB. */
+const EXPORT_TARGET_MIN_DB = -36;
+const EXPORT_TARGET_MAX_DB = 0;
+
+/** Positions du potard passe-haut des exports, en Hz (0 = désactivé). */
+const EXPORT_HPF_POSITIONS = [0, 80, 100, 120];
+
 /**
  * Réglages globaux de l'application (destination, format, normalisation,
  * fondus). Persistés en localStorage :
@@ -26,6 +41,7 @@ const FORMATS: { value: OutputFormat; label: string }[] = [
  *   ou `ucs` (arborescence racine/Catégorie) ;
  * - `herbier.outputFormat`, `herbier.normalizeEnabled`, `herbier.normalization`,
  *   `herbier.targetDb`, `herbier.fadeInMs`, `herbier.fadeOutMs`,
+ *   `herbier.highPassFreq` (coupe-bas à l'export, '0' = désactivé),
  *   `herbier.nasUser`, `herbier.nasPassword` (partage d'archive protégé).
  */
 export default function SettingsModal({
@@ -36,6 +52,8 @@ export default function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [askDir, setAskDir] = useState(() => localStorage.getItem('herbier.destination') !== 'ucs');
+  // Onglet actif : 'sortie' (destination, format) ou 'audio' (fondus, passe-haut, normalisation).
+  const [tab, setTab] = useState<'sortie' | 'audio'>('sortie');
   const [normalizeEnabled, setNormalizeEnabled] = useState(
     () => localStorage.getItem('herbier.normalizeEnabled') !== '0',
   );
@@ -45,12 +63,70 @@ export default function SettingsModal({
   const [targetDb, setTargetDb] = useState(() => localStorage.getItem('herbier.targetDb') ?? '-1');
   const [fadeInMs, setFadeInMs] = useState(() => localStorage.getItem('herbier.fadeInMs') ?? '5');
   const [fadeOutMs, setFadeOutMs] = useState(() => localStorage.getItem('herbier.fadeOutMs') ?? '5');
+  // Coupe-bas à l'export, en Hz ('0' = désactivé). Notifié aux autres
+  // composants (badge du panneau de catalogage) par l'événement
+  // `herbier:settings`.
+  const [highPassFreq, setHighPassFreq] = useState(
+    () => localStorage.getItem('herbier.highPassFreq') ?? '0',
+  );
   // Identifiants du partage d'archive (NAS) : utilisés seulement si le
   // déplacement échoue d'abord sans eux. Stockés en clair dans le localStorage.
   const [nasUser, setNasUser] = useState(() => localStorage.getItem('herbier.nasUser') ?? '');
   const [nasPassword, setNasPassword] = useState(
     () => localStorage.getItem('herbier.nasPassword') ?? '',
   );
+
+  // Mode de normalisation dérivé (Off / dBFS / LUFS) pour le potard NORM.
+  // « Off » reste persisté via `herbier.normalizeEnabled`.
+  const normMode: 'off' | 'dbfs' | 'lufs' = normalizeEnabled
+    ? normalization === 'lufs'
+      ? 'lufs'
+      : 'dbfs'
+    : 'off';
+  const setNormMode = (mode: 'off' | 'dbfs' | 'lufs') => {
+    if (mode === 'off') {
+      setNormalizeEnabled(false);
+      localStorage.setItem('herbier.normalizeEnabled', '0');
+      return;
+    }
+    setNormalizeEnabled(true);
+    localStorage.setItem('herbier.normalizeEnabled', '1');
+    const norm: Normalization = mode === 'lufs' ? 'lufs' : 'peak';
+    setNormalization(norm);
+    localStorage.setItem('herbier.normalization', norm);
+  };
+
+  // Cible de normalisation, bornée au potard (pas de 0,5 dB).
+  const targetNum = Number.isFinite(Number(targetDb)) ? Number(targetDb) : -1;
+  const setTargetDbValue = (db: number) => {
+    const s = String(db);
+    setTargetDb(s);
+    localStorage.setItem('herbier.targetDb', s);
+  };
+
+  // Fondus d'export, en millisecondes entières (0 à 200).
+  const fadeIn = Number(fadeInMs) || 0;
+  const setFadeInValue = (ms: number) => {
+    const s = String(ms);
+    setFadeInMs(s);
+    localStorage.setItem('herbier.fadeInMs', s);
+  };
+  const fadeOut = Number(fadeOutMs) || 0;
+  const setFadeOutValue = (ms: number) => {
+    const s = String(ms);
+    setFadeOutMs(s);
+    localStorage.setItem('herbier.fadeOutMs', s);
+  };
+
+  // Passe-haut des exports : index du potard, en Hz.
+  const hpfHz = Number(highPassFreq) || 0;
+  const hpfIdx = Math.max(0, EXPORT_HPF_POSITIONS.indexOf(hpfHz));
+  const setHpfHz = (hz: number) => {
+    const s = String(hz);
+    setHighPassFreq(s);
+    localStorage.setItem('herbier.highPassFreq', s);
+    window.dispatchEvent(new Event('herbier:settings'));
+  };
 
   const pickRoot = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog');
@@ -82,6 +158,30 @@ export default function SettingsModal({
           </button>
         </div>
 
+        {/* Onglets */}
+        <div className="flex gap-1 border-b" style={{ borderColor: 'var(--border)' }}>
+          {(
+            [
+              ['sortie', 'Destination & format'],
+              ['audio', 'Réglages audio'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              className="px-3 py-1.5 text-xs"
+              style={{
+                color: tab === key ? 'var(--text)' : 'var(--text-faint)',
+                borderBottom: `2px solid ${tab === key ? 'var(--accent-strong)' : 'transparent'}`,
+              }}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'sortie' && (
+        <>
         {/* Destination */}
         <div>
           <span className="label">Destination des exports</span>
@@ -170,93 +270,138 @@ export default function SettingsModal({
             S&rsquo;applique au prochain export ; l&rsquo;extension du nom final suit le format.
           </p>
         </div>
+        </>
+        )}
 
-        {/* Normalisation */}
-        <div>
-          <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
-            <input
-              type="checkbox"
-              checked={normalizeEnabled}
-              onChange={(e) => {
-                setNormalizeEnabled(e.target.checked);
-                localStorage.setItem('herbier.normalizeEnabled', e.target.checked ? '1' : '0');
-              }}
-            />
-            Normaliser les exports
-          </label>
-          <div className="grid grid-cols-2 gap-3 mt-2">
-            <div>
-              <span className="label">Mode</span>
-              <select
-                className="select"
-                value={normalization}
-                disabled={!normalizeEnabled}
-                onChange={(e) => {
-                  const v = e.target.value as Normalization;
-                  setNormalization(v);
-                  localStorage.setItem('herbier.normalization', v);
-                }}
-              >
-                <option value="peak">Peak (dBFS)</option>
-                <option value="lufs">LUFS intégrée</option>
-              </select>
-            </div>
-            <div>
-              <span className="label">Cible (dB)</span>
-              <input
-                className="input"
-                type="number"
-                step={0.5}
-                value={targetDb}
-                disabled={!normalizeEnabled}
-                onChange={(e) => {
-                  setTargetDb(e.target.value);
-                  localStorage.setItem('herbier.targetDb', e.target.value);
-                }}
+        {tab === 'audio' && (
+        <>
+        {/* Traitement à l'export : fondus, passe-haut, normalisation */}
+        <div className="grid grid-cols-3 gap-4 items-start">
+          {/* Fondus (gauche) */}
+          <div className="flex flex-col items-center">
+            <span className="label">Micro-fondus</span>
+            <div className="flex gap-3 mt-1">
+              <Knob
+                topLabel="FONDU E"
+                topTitle="Durée du fondu d'entrée, en millisecondes (0 à 200)"
+                t={fadeIn / 200}
+                onT={(nt) => setFadeInValue(Math.round(nt * 200))}
+                dragSensitivity={1 / 200}
+                wheelStep={(shift) => (shift ? 1 : 5) / 200}
+                resetT={5 / 200}
+                bottom={
+                  <span className="text-[10px] tabular-nums" style={{ color: fadeIn > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}>
+                    {fadeIn} ms
+                  </span>
+                }
+              />
+              <Knob
+                topLabel="FONDU S"
+                topTitle="Durée du fondu de sortie, en millisecondes (0 à 200)"
+                t={fadeOut / 200}
+                onT={(nt) => setFadeOutValue(Math.round(nt * 200))}
+                dragSensitivity={1 / 200}
+                wheelStep={(shift) => (shift ? 1 : 5) / 200}
+                resetT={5 / 200}
+                bottom={
+                  <span className="text-[10px] tabular-nums" style={{ color: fadeOut > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}>
+                    {fadeOut} ms
+                  </span>
+                }
               />
             </div>
+            <p className="text-xs mt-1 text-center" style={{ color: 'var(--text-faint)' }}>
+              Entrée et sortie, contre les clics de découpe.
+            </p>
+          </div>
+
+          {/* Passe-haut (centre) */}
+          <div className="flex flex-col items-center">
+            <span className="label">Passe-haut</span>
+            <div className="mt-1">
+              <Knob
+                topLabel="HPF"
+                topTitle="Coupe-bas appliqué uniquement à l'export d'un extrait"
+                t={hpfIdx / (EXPORT_HPF_POSITIONS.length - 1)}
+                onT={(nt) => setHpfHz(EXPORT_HPF_POSITIONS[Math.round(nt * (EXPORT_HPF_POSITIONS.length - 1))])}
+                dragSensitivity={1 / (EXPORT_HPF_POSITIONS.length - 1) / 18}
+                wheelStep={() => 1 / (EXPORT_HPF_POSITIONS.length - 1)}
+                resetT={0}
+                ticks={EXPORT_HPF_POSITIONS.length}
+                bottom={
+                  <span
+                    className="text-[10px] tabular-nums"
+                    style={{ color: hpfHz > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}
+                  >
+                    {hpfHz === 0 ? 'Désactivé' : `${hpfHz} Hz`}
+                  </span>
+                }
+              />
+            </div>
+            <p className="text-xs mt-1 text-center" style={{ color: 'var(--text-faint)' }}>
+              Coupe le grave à l&rsquo;export seulement (vent, manipulations) ;
+              la normalisation tient compte du filtrage.
+            </p>
+          </div>
+
+          {/* Normalisation (droite) */}
+          <div className="flex flex-col items-center">
+            <span className="label">Normalisation</span>
+            <div className="flex gap-3 mt-1">
+              <Knob
+                topLabel="NORM"
+                topTitle="Normalisation des exports : désactivée, crête (dBFS) ou intensité intégrée (LUFS)"
+                t={EXPORT_NORM_MODES.findIndex((m) => m.value === normMode) / (EXPORT_NORM_MODES.length - 1)}
+                onT={(nt) =>
+                  setNormMode(EXPORT_NORM_MODES[Math.round(nt * (EXPORT_NORM_MODES.length - 1))].value)
+                }
+                dragSensitivity={1 / (EXPORT_NORM_MODES.length - 1) / 24}
+                wheelStep={() => 1 / (EXPORT_NORM_MODES.length - 1)}
+                resetT={0}
+                ticks={EXPORT_NORM_MODES.length}
+                bottom={
+                  <span
+                    className="text-[10px] tabular-nums"
+                    style={{ color: normMode !== 'off' ? 'var(--accent-strong)' : 'var(--text-soft)' }}
+                  >
+                    {EXPORT_NORM_MODES[EXPORT_NORM_MODES.findIndex((m) => m.value === normMode)].label}
+                  </span>
+                }
+              />
+              <Knob
+                topLabel="CIBLE"
+                topTitle="Niveau cible de la normalisation des exports (dBFS ou LUFS selon le mode)"
+                t={(targetNum - EXPORT_TARGET_MIN_DB) / (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)}
+                onT={(nt) =>
+                  setTargetDbValue(
+                    Math.min(
+                      EXPORT_TARGET_MAX_DB,
+                      Math.max(
+                        EXPORT_TARGET_MIN_DB,
+                        Math.round((EXPORT_TARGET_MIN_DB + nt * (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)) * 2) / 2,
+                      ),
+                    ),
+                  )
+                }
+                dragSensitivity={0.5 / (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)}
+                wheelStep={(shift) => (shift ? 0.1 : 0.5) / (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)}
+                resetT={((normMode === 'lufs' ? -14 : -1) - EXPORT_TARGET_MIN_DB) / (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)}
+                disabled={normMode === 'off'}
+                bottom={
+                  <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-soft)' }}>
+                    {targetNum.toFixed(1).replace('.', ',')}
+                  </span>
+                }
+              />
+            </div>
+            <p className="text-xs mt-1 text-center" style={{ color: 'var(--text-faint)' }}>
+              Crête (dBFS) ou intensité (LUFS), en fin de chaîne. Double-clic
+              CIBLE : −1 dBFS / −14 LUFS.
+            </p>
           </div>
         </div>
-
-        {/* Fondus */}
-        <div>
-          <span className="label">Micro-fondus à l&rsquo;export</span>
-          <p className="text-xs mb-2" style={{ color: 'var(--text-faint)' }}>
-            Appliqués à chaque export (entrée et sortie) pour éviter les clics de découpe.
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <span className="label">Fondu entrée (ms)</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                max={200}
-                value={fadeInMs}
-                onChange={(e) => {
-                  const v = String(Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))));
-                  setFadeInMs(v);
-                  localStorage.setItem('herbier.fadeInMs', v);
-                }}
-              />
-            </div>
-            <div>
-              <span className="label">Fondu sortie (ms)</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                max={200}
-                value={fadeOutMs}
-                onChange={(e) => {
-                  const v = String(Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))));
-                  setFadeOutMs(v);
-                  localStorage.setItem('herbier.fadeOutMs', v);
-                }}
-              />
-            </div>
-          </div>
-        </div>
+        </>
+        )}
       </div>
     </div>
   );

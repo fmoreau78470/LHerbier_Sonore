@@ -578,12 +578,47 @@ export default function WaveformPlayer({
     const v = Number(localStorage.getItem('herbier.monitorDb'));
     return Number.isFinite(v) && v >= -24 && v <= 24 ? v : 0;
   });
+  // Coupe-bas d'écoute (0 = aucun) : positions Aucun / 80 / 100 / 120 Hz,
+  // mémorisé comme le gain d'écoute.
+  const [monitorHighPassHz, setMonitorHighPassHz] = useState(() => {
+    const v = Number(localStorage.getItem('herbier.monitorHighPass'));
+    return [0, 80, 100, 120].includes(v) ? v : 0;
+  });
+  // Normalisation d'écoute : cale la région sélectionnée (ou le fichier
+  // entier) sur une cible, en dBFS ou LUFS-I, pendant l'écoute. Le mode et
+  // la cible sont mémorisés ; le gain calculé ne s'applique qu'au potar de
+  // sortie (jamais aux fichiers, ni aux exports).
+  const [monitorNorm, setMonitorNorm] = useState<'off' | 'dbfs' | 'lufs'>(() => {
+    const v = localStorage.getItem('herbier.monitorNorm');
+    return v === 'dbfs' || v === 'lufs' ? v : 'off';
+  });
+  // Cibles de normalisation d'écoute, une par mode (dBFS et LUFS-I),
+  // mémorisées séparément.
+  const [normTargetDbfs, setNormTargetDbfs] = useState(() => {
+    const v = Number(localStorage.getItem('herbier.normTargetDbfs'));
+    return Number.isFinite(v) && v >= -36 && v <= 0 ? v : -6;
+  });
+  const [normTargetLufs, setNormTargetLufs] = useState(() => {
+    const v = Number(localStorage.getItem('herbier.normTargetLufs'));
+    return Number.isFinite(v) && v >= -36 && v <= 0 ? v : -14;
+  });
+  const normTargetDb = monitorNorm === 'lufs' ? normTargetLufs : normTargetDbfs;
+  // Gain de normalisation courant (dB), calculé par mesure de la zone
+  // écoutée ; null tant que la mesure n'a pas abouti.
+  const [normGainDb, setNormGainDb] = useState<number | null>(null);
+  const regionLevelsCacheRef = useRef<
+    { key: string; levels: AudioLevels } | null
+  >(null);
+  // Gain d'écoute (potard LEVEL) avant l'activation d'une normalisation :
+  // restauré au retour sur Off.
+  const preNormDbRef = useRef<number | null>(null);
   const [analysers, setAnalysers] = useState<AnalyserNode[]>([]);
   // Périphérique de sortie ('' = périphérique système), routé via setSinkId.
   const [outputDeviceId, setOutputDeviceId] = useState(() => localStorage.getItem('herbier.outputDevice') ?? '');
   const outputDeviceIdRef = useRef(outputDeviceId);
   const [sinkError, setSinkError] = useState<string | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const hpfNodeRef = useRef<BiquadFilterNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
   const splitterRef = useRef<ChannelSplitterNode | null>(null);
@@ -729,14 +764,21 @@ export default function WaveformPlayer({
       if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
     };
 
-    // Chaîne d'écoute : source média -> gain (potar) -> analyseurs (vu-mètre,
-    // une voie par canal) -> limiteur -> sortie. Le volume de l'élément média
-    // reste à 1 : tout le réglage passe par le GainNode, qui peut amplifier
-    // au-delà de l'unité. Les analyseurs sont branchés à la découverte du
-    // nombre de voies (événement ready).
+    // Chaîne d'écoute : source média -> coupe-bas (optionnel) -> gain (potar)
+    // -> analyseurs (vu-mètre, une voie par canal) -> limiteur -> sortie. Le
+    // volume de l'élément média reste à 1 : tout le réglage passe par le
+    // GainNode, qui peut amplifier au-delà de l'unité. Les analyseurs sont
+    // branchés à la découverte du nombre de voies (événement ready).
     try {
       const ctx = getSharedAudioContext();
       const source = ctx.createMediaElementSource(ws.getMediaElement());
+      // Coupe-bas d'écoute : Butterworth (Q = 1/√2) quand une coupure est
+      // choisie ; sinon le filtre passe en tout-ou-rien (allpass), qui ne
+      // change que la phase — bypass sans recâblage, donc sans clic.
+      const hpf = ctx.createBiquadFilter();
+      hpf.type = monitorHighPassHz > 0 ? 'highpass' : 'allpass';
+      hpf.frequency.value = monitorHighPassHz > 0 ? monitorHighPassHz : 80;
+      hpf.Q.value = Math.SQRT1_2;
       const gain = ctx.createGain();
       const limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -1;
@@ -744,10 +786,12 @@ export default function WaveformPlayer({
       limiter.ratio.value = 20;
       limiter.attack.value = 0.003;
       limiter.release.value = 0.25;
-      source.connect(gain);
+      source.connect(hpf);
+      hpf.connect(gain);
       gain.connect(limiter);
       limiter.connect(ctx.destination);
       gainNodeRef.current = gain;
+      hpfNodeRef.current = hpf;
       audioCtxRef.current = ctx;
       nodesRef.current = { source, limiter };
       gain.gain.value = dbToGain(monitorDb);
@@ -987,6 +1031,7 @@ export default function WaveformPlayer({
     ctxStateOffRef.current?.();
     ctxStateOffRef.current = null;
     gainNodeRef.current = null;
+    hpfNodeRef.current = null;
     splitterRef.current?.disconnect();
     splitterRef.current = null;
     setAnalysers([]);
@@ -1260,10 +1305,99 @@ export default function WaveformPlayer({
 
   useEffect(() => {
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = dbToGain(monitorDb);
+      // Gain effectif = potard LEVEL × normalisation d'écoute (si mesurée).
+      const norm = normGainDb != null ? dbToGain(normGainDb) : 1;
+      gainNodeRef.current.gain.value = dbToGain(monitorDb) * norm;
     }
     localStorage.setItem('herbier.monitorDb', String(monitorDb));
-  }, [monitorDb]);
+  }, [monitorDb, normGainDb]);
+
+  useEffect(() => {
+    localStorage.setItem('herbier.monitorNorm', monitorNorm);
+  }, [monitorNorm]);
+
+  useEffect(() => {
+    localStorage.setItem('herbier.normTargetDbfs', String(normTargetDbfs));
+  }, [normTargetDbfs]);
+
+  useEffect(() => {
+    localStorage.setItem('herbier.normTargetLufs', String(normTargetLufs));
+  }, [normTargetLufs]);
+
+  // Normalisation active : le potard LEVEL est forcé à 0 (il ne sert plus,
+  // la normalisation fixe elle-même le gain) et désactivé ; au retour sur
+  // Off, le réglage d'avant l'activation est restauré.
+  useEffect(() => {
+    if (monitorNorm === 'off') {
+      if (preNormDbRef.current != null) {
+        setMonitorDb(preNormDbRef.current);
+        preNormDbRef.current = null;
+      }
+      return;
+    }
+    if (preNormDbRef.current == null) preNormDbRef.current = monitorDb;
+    setMonitorDb(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitorNorm]);
+
+  // Calcul du gain de normalisation d'écoute : mesure FFmpeg (peak dBFS ou
+  // LUFS-I) de la zone écoutée — la région sélectionnée si elle existe
+  // (mesure à la demande, débattée pendant le réglage des poignées), sinon
+  // les niveaux du fichier entier déjà mesurés en tâche de fond.
+  useEffect(() => {
+    const compute = (levels: AudioLevels) => {
+      const measured = monitorNorm === 'dbfs' ? levels.peakDbfs : levels.lufsI;
+      if (measured == null) {
+        setNormGainDb(null);
+        return;
+      }
+      // Bornes de sécurité : le limiteur protège la sortie, mais on évite
+      // les gains extrêmes sur les zones quasi silencieuses.
+      setNormGainDb(Math.min(36, Math.max(-24, normTargetDb - measured)));
+    };
+    if (monitorNorm === 'off') {
+      setNormGainDb(null);
+      return;
+    }
+    if (selRange) {
+      const key = `${audioPath}|${selRange.start.toFixed(2)}|${selRange.end.toFixed(2)}`;
+      const cached = regionLevelsCacheRef.current;
+      if (cached && cached.key === key) {
+        compute(cached.levels);
+        return;
+      }
+      // Débounce : le glisser des poignées met à jour la région en continu.
+      const timer = setTimeout(() => {
+        void invoke<AudioLevels>('measure_levels', {
+          path: audioPath,
+          startSec: selRange.start,
+          endSec: selRange.end,
+        })
+          .then((lv) => {
+            regionLevelsCacheRef.current = { key, levels: lv };
+            compute(lv);
+          })
+          .catch(() => setNormGainDb(null));
+      }, 400);
+      return () => clearTimeout(timer);
+    }
+    if (levels) {
+      compute(levels);
+    } else {
+      setNormGainDb(null);
+    }
+  }, [monitorNorm, normTargetDb, selRange, audioPath, levels]);
+
+  // Coupe-bas d'écoute : bascule highpass/allpass et fréquence de coupure
+  // (transition lissée pour éviter tout clic en cours d'écoute).
+  useEffect(() => {
+    const hpf = hpfNodeRef.current;
+    if (hpf) {
+      hpf.type = monitorHighPassHz > 0 ? 'highpass' : 'allpass';
+      hpf.frequency.setTargetAtTime(monitorHighPassHz > 0 ? monitorHighPassHz : 80, hpf.context.currentTime, 0.01);
+    }
+    localStorage.setItem('herbier.monitorHighPass', String(monitorHighPassHz));
+  }, [monitorHighPassHz]);
 
   // Routage de la sortie vers le périphérique choisi (setSinkId), et
   // persistance du choix entre les sessions.
@@ -1285,15 +1419,17 @@ export default function WaveformPlayer({
   }, [outputDeviceId]);
 
   /**
-   * Redessine la forme d'onde avec le gain d'écoute et le zoom vertical
-   * appliqués aux crêtes extraites au chargement (écrêtage affiché à ±1).
-   * La position de défilement est préservée.
+   * Redessine la forme d'onde avec le gain d'écoute, la normalisation
+   * d'écoute et le zoom vertical appliqués aux crêtes extraites au
+   * chargement (écrêtage affiché à ±1). La position de défilement est
+   * préservée.
    */
   const renderScaled = () => {
     const ws = wsRef.current;
     const peaks = peaksRef.current;
     if (!ws || peaks.length === 0) return;
-    const gain = dbToGain(monitorDb) * vZoom;
+    const norm = normGainDb != null ? dbToGain(normGainDb) : 1;
+    const gain = dbToGain(monitorDb) * norm * vZoom;
     if (Math.abs(gain - appliedGainRef.current) < 1e-6) return;
     appliedGainRef.current = gain;
     const channels = peaks.map((p) => {
@@ -1328,7 +1464,7 @@ export default function WaveformPlayer({
     const timer = window.setTimeout(renderScaled, 120);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [monitorDb, vZoom, ready]);
+  }, [monitorDb, normGainDb, vZoom, ready]);
 
   /**
    * Zoom horizontal d'un facteur donné, ancré au pointeur de lecture : la tête
@@ -1601,6 +1737,18 @@ export default function WaveformPlayer({
           theme={theme}
           monitorDb={monitorDb}
           onMonitorChange={setMonitorDb}
+          monitorHighPassHz={monitorHighPassHz}
+          onMonitorHighPassChange={setMonitorHighPassHz}
+          monitorNorm={monitorNorm}
+          onMonitorNormChange={setMonitorNorm}
+          monitorNormTargetDb={normTargetDb}
+          onMonitorNormTargetChange={(db) => {
+            if (monitorNorm === 'lufs') setNormTargetLufs(db);
+            else setNormTargetDbfs(db);
+          }}
+          normGainDb={normGainDb}
+          normOnRegion={!!selRange}
+          monitorDisabled={monitorNorm !== 'off'}
           outputDeviceId={outputDeviceId}
           onOutputDeviceChange={setOutputDeviceId}
           sinkError={sinkError}

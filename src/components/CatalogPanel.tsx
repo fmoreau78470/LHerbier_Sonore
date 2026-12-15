@@ -74,8 +74,21 @@ export default function CatalogPanel({
   const [stripAccents, setStripAccents] = useState(true);
   const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [exporting, setExporting] = useState(false);
+  // Coupe-bas actif (Hz, 0 = désactivé) : lu dans les Paramètres, resynchro-
+  //nisé par l'événement `herbier:settings` pour le badge d'export.
+  const [highPassHz, setHighPassHz] = useState(
+    () => Number(localStorage.getItem('herbier.highPassFreq') ?? '0') || 0,
+  );
   const [activeSuggestion, setActiveSuggestion] = useState(0);
   const keywordInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Resynchronisation du coupe-bas quand les Paramètres le modifient.
+  useEffect(() => {
+    const sync = () =>
+      setHighPassHz(Number(localStorage.getItem('herbier.highPassFreq') ?? '0') || 0);
+    window.addEventListener('herbier:settings', sync);
+    return () => window.removeEventListener('herbier:settings', sync);
+  }, []);
 
   const suggestions = useMemo(() => searchCategories(CATEGORIES, catQuery), [catQuery]);
 
@@ -348,12 +361,14 @@ export default function CatalogPanel({
       const clampFade = (v: number) => Math.max(0, Math.min(200, Math.round(v)));
       const fadeInMs = clampFade(Number(localStorage.getItem('herbier.fadeInMs') ?? '5') || 0);
       const fadeOutMs = clampFade(Number(localStorage.getItem('herbier.fadeOutMs') ?? '5') || 0);
+      const highPassHz = Number(localStorage.getItem('herbier.highPassFreq') ?? '0') || 0;
       const request: ExportRegionRequest = {
         srcPath: exportPath,
         startSec: hasRegion ? region.start : 0,
         endSec: hasRegion ? region.end : (durationSec as number),
         fadeInMs,
         fadeOutMs,
+        highPassHz,
         normalization: normalizationEnabled
           ? savedNormalization === 'lufs'
             ? 'lufs'
@@ -739,7 +754,20 @@ export default function CatalogPanel({
           </p>
         )}
 
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
+          {!isUcsSource && highPassHz > 0 && (
+            <span
+              className="text-xs px-2 py-0.5 rounded whitespace-nowrap"
+              style={{
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--border)',
+                color: 'var(--accent-strong)',
+              }}
+              title="Filtre passe-haut actif (réglage dans les Paramètres) — il sera appliqué à cet export"
+            >
+              HPF {highPassHz} Hz
+            </span>
+          )}
           <button
             className="btn btn-primary flex-1"
             onClick={exportRegion}

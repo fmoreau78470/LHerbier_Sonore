@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
+import Knob from './Knob';
+
 /** Bornes du potard LEVEL. Le minimum (-72 dB) est affiché « −∞ ». */
 const KNOB_MIN_DB = -72;
 const KNOB_MAX_DB = 24;
@@ -21,6 +23,21 @@ interface OutputPanelProps {
   /** Gain d'écoute courant, en dB. */
   monitorDb: number;
   onMonitorChange: (db: number) => void;
+  /** Coupe-bas d'écoute courant, en Hz (0 = aucun). */
+  monitorHighPassHz: number;
+  onMonitorHighPassChange: (hz: number) => void;
+  /** Normalisation d'écoute : 'off' | 'dbfs' | 'lufs'. */
+  monitorNorm: 'off' | 'dbfs' | 'lufs';
+  onMonitorNormChange: (mode: 'off' | 'dbfs' | 'lufs') => void;
+  /** Cible de la normalisation d'écoute, en dB. */
+  monitorNormTargetDb: number;
+  onMonitorNormTargetChange: (db: number) => void;
+  /** Gain de normalisation appliqué (dB), null tant que non mesuré. */
+  normGainDb: number | null;
+  /** True si la normalisation porte sur la région sélectionnée. */
+  normOnRegion: boolean;
+  /** True quand une normalisation d'écoute est active : potard LEVEL figé à 0. */
+  monitorDisabled?: boolean;
   /** Périphérique de sortie sélectionné ('' = périphérique système). */
   outputDeviceId: string;
   onOutputDeviceChange: (deviceId: string) => void;
@@ -164,25 +181,38 @@ function LedMeter({ analysers, theme }: { analysers: AnalyserNode[]; theme: 'dar
 /* Potard LEVEL : glisser verticalement, molette, double-clic = 0 dB.  */
 /* ------------------------------------------------------------------ */
 
-function LevelKnob({ valueDb, onChange }: { valueDb: number; onChange: (db: number) => void }) {
+function LevelKnob({
+  valueDb,
+  onChange,
+  disabled = false,
+}: {
+  valueDb: number;
+  onChange: (db: number) => void;
+  disabled?: boolean;
+}) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<{ y: number; db: number } | null>(null);
   const colors = readColors();
 
   const clamp = (db: number) => Math.min(KNOB_MAX_DB, Math.max(KNOB_MIN_DB, Math.round(db * 2) / 2));
+  /** Les changements sont ignorés quand une normalisation d'écoute pilote le gain. */
+  const apply = (db: number) => {
+    if (!disabled) onChange(clamp(db));
+  };
 
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (disabled) return;
       const step = e.shiftKey ? 0.25 : 1;
-      onChange(clamp(valueDb - Math.sign(e.deltaY) * step));
+      apply(valueDb - Math.sign(e.deltaY) * step);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valueDb, onChange]);
+  }, [valueDb, onChange, disabled]);
 
   const angleFor = (db: number) => {
     const t = (Math.min(Math.max(db, KNOB_MIN_DB), KNOB_MAX_DB) - KNOB_MIN_DB) / (KNOB_MAX_DB - KNOB_MIN_DB);
@@ -204,7 +234,11 @@ function LevelKnob({ valueDb, onChange }: { valueDb: number; onChange: (db: numb
   const label = valueDb <= KNOB_MIN_DB ? '−∞' : `${valueDb > 0 ? '+' : ''}${valueDb % 1 === 0 ? valueDb : valueDb.toFixed(1)}`;
 
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div
+      className="flex flex-col items-center gap-1"
+      style={{ opacity: disabled ? 0.45 : 1 }}
+      title={disabled ? 'Potard désactivé : le gain est piloté par la normalisation d’écoute' : undefined}
+    >
       <span
         className="text-[10px]"
         style={{ color: 'var(--text-soft)', letterSpacing: '0.18em' }}
@@ -215,21 +249,22 @@ function LevelKnob({ valueDb, onChange }: { valueDb: number; onChange: (db: numb
         ref={svgRef}
         width={72}
         height={76}
-        style={{ cursor: 'ns-resize', touchAction: 'none' }}
+        style={{ cursor: disabled ? 'default' : 'ns-resize', touchAction: 'none' }}
         onPointerDown={(e) => {
+          if (disabled) return;
           (e.target as Element).setPointerCapture?.(e.pointerId);
           dragRef.current = { y: e.clientY, db: valueDb };
         }}
         onPointerMove={(e) => {
           const d = dragRef.current;
-          if (!d) return;
+          if (!d || disabled) return;
           const step = e.shiftKey ? 0.25 : 1.2;
-          onChange(clamp(d.db - (e.clientY - d.y) * step));
+          apply(d.db - (e.clientY - d.y) * step);
         }}
         onPointerUp={() => {
           dragRef.current = null;
         }}
-        onDoubleClick={() => onChange(0)}
+        onDoubleClick={() => apply(0)}
       >
         {/* Piste et valeur */}
         <path d={arc(28, -135, 135)} fill="none" stroke={colors.border} strokeWidth={5} strokeLinecap="round" />
@@ -259,6 +294,113 @@ function LevelKnob({ valueDb, onChange }: { valueDb: number; onChange: (db: numb
 }
 
 /* ------------------------------------------------------------------ */
+/* Potard HPF (coupe-bas d'écoute) : 4 crans, Aucun / 80 / 100 / 120.  */
+/* ------------------------------------------------------------------ */
+
+/** Positions du potard HPF, en Hz (0 = aucun filtrage). */
+const HPF_POSITIONS = [0, 80, 100, 120];
+
+function HpfKnob({ valueHz, onChange }: { valueHz: number; onChange: (hz: number) => void }) {
+  const n = HPF_POSITIONS.length;
+  const idx = Math.max(0, HPF_POSITIONS.indexOf(valueHz));
+  return (
+    <Knob
+      topLabel="HPF"
+      topTitle="Coupe-bas d'écoute : retire le vent et les manipulations pendant l'audition (n'affecte ni le fichier ni l'export)"
+      t={idx / (n - 1)}
+      onT={(nt) => onChange(HPF_POSITIONS[Math.round(nt * (n - 1))])}
+      dragSensitivity={1 / (n - 1) / 18}
+      wheelStep={() => 1 / (n - 1)}
+      resetT={0}
+      ticks={n}
+      bottom={
+        <span
+          className="text-[10px] tabular-nums"
+          style={{ color: valueHz > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}
+        >
+          {valueHz === 0 ? 'Aucun' : `${valueHz} Hz`}
+        </span>
+      }
+    />
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Normalisation d'écoute : sélecteur 3 positions + potard de cible.   */
+/* ------------------------------------------------------------------ */
+
+const NORM_MODES: { value: 'off' | 'dbfs' | 'lufs'; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'dbfs', label: 'dBFS' },
+  { value: 'lufs', label: 'LUFS' },
+];
+
+const NORM_TARGET_MIN_DB = -36;
+const NORM_TARGET_MAX_DB = 0;
+
+function NormModeKnob({
+  value,
+  onChange,
+}: {
+  value: 'off' | 'dbfs' | 'lufs';
+  onChange: (mode: 'off' | 'dbfs' | 'lufs') => void;
+}) {
+  const n = NORM_MODES.length;
+  const idx = Math.max(0, NORM_MODES.findIndex((m) => m.value === value));
+  return (
+    <Knob
+      topLabel="NORM"
+      topTitle="Normalisation d'écoute : cale la région sélectionnée (ou le fichier entier) sur la cible pendant l'écoute — n'affecte ni le fichier ni l'export"
+      t={idx / (n - 1)}
+      onT={(nt) => onChange(NORM_MODES[Math.round(nt * (n - 1))].value)}
+      dragSensitivity={1 / (n - 1) / 24}
+      wheelStep={() => 1 / (n - 1)}
+      resetT={0}
+      ticks={n}
+      bottom={
+        <span
+          className="text-[10px] tabular-nums"
+          style={{ color: idx > 0 ? 'var(--accent-strong)' : 'var(--text-soft)' }}
+        >
+          {NORM_MODES[idx].label}
+        </span>
+      }
+    />
+  );
+}
+
+function NormTargetKnob({
+  valueDb,
+  onChange,
+  mode,
+}: {
+  valueDb: number;
+  onChange: (db: number) => void;
+  mode: 'off' | 'dbfs' | 'lufs';
+}) {
+  const range = NORM_TARGET_MAX_DB - NORM_TARGET_MIN_DB;
+  const clampDb = (db: number) =>
+    Math.min(NORM_TARGET_MAX_DB, Math.max(NORM_TARGET_MIN_DB, Math.round(db * 2) / 2));
+  return (
+    <Knob
+      topLabel="CIBLE"
+      topTitle="Niveau cible de la normalisation d'écoute (dBFS ou LUFS selon le mode)"
+      t={(valueDb - NORM_TARGET_MIN_DB) / range}
+      onT={(nt) => onChange(clampDb(NORM_TARGET_MIN_DB + nt * range))}
+      dragSensitivity={0.5 / range}
+      wheelStep={(shift) => (shift ? 0.1 : 0.5) / range}
+      resetT={((mode === 'lufs' ? -14 : -6) - NORM_TARGET_MIN_DB) / range}
+      disabled={mode === 'off'}
+      bottom={
+        <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-soft)' }}>
+          {valueDb.toFixed(1).replace('.', ',')}
+        </span>
+      }
+    />
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Panneau complet : sortie sélectionnable + LED + potard.             */
 /* ------------------------------------------------------------------ */
 
@@ -278,6 +420,15 @@ export default function OutputPanel({
   theme,
   monitorDb,
   onMonitorChange,
+  monitorHighPassHz,
+  onMonitorHighPassChange,
+  monitorNorm,
+  onMonitorNormChange,
+  monitorNormTargetDb,
+  onMonitorNormTargetChange,
+  normGainDb,
+  normOnRegion,
+  monitorDisabled,
   outputDeviceId,
   onOutputDeviceChange,
   sinkError,
@@ -462,7 +613,34 @@ export default function OutputPanel({
         <LedMeter analysers={analysers} theme={theme} />
       </div>
       <div style={{ borderTop: '1px solid var(--border)', width: '100%' }} className="py-2 flex justify-center">
-        <LevelKnob valueDb={monitorDb} onChange={onMonitorChange} />
+        <LevelKnob valueDb={monitorDb} onChange={onMonitorChange} disabled={monitorDisabled} />
+      </div>
+      <div style={{ borderTop: '1px solid var(--border)', width: '100%' }} className="py-2 flex justify-center">
+        <HpfKnob valueHz={monitorHighPassHz} onChange={onMonitorHighPassChange} />
+      </div>
+      <div
+        style={{ borderTop: '1px solid var(--border)', width: '100%' }}
+        className="py-2 flex flex-col items-center gap-1"
+      >
+        <div className="flex justify-center gap-3">
+          <NormModeKnob value={monitorNorm} onChange={onMonitorNormChange} />
+          <NormTargetKnob valueDb={monitorNormTargetDb} onChange={onMonitorNormTargetChange} mode={monitorNorm} />
+        </div>
+        {monitorNorm !== 'off' && (
+          <span
+            className="text-[10px] tabular-nums"
+            style={{ color: normGainDb != null ? 'var(--accent-strong)' : 'var(--text-faint)' }}
+            title={
+              normOnRegion
+                ? 'Gain de normalisation appliqué à la région sélectionnée'
+                : 'Gain de normalisation appliqué au fichier entier'
+            }
+          >
+            {normGainDb != null
+              ? `Gain ${normGainDb > 0 ? '+' : ''}${normGainDb.toFixed(1).replace('.', ',')} dB`
+              : 'Mesure…'}
+          </span>
+        )}
       </div>
     </div>
   );

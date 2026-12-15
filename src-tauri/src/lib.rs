@@ -103,6 +103,11 @@ pub struct ExportRequest {
     /// Format de sortie : `source` (comme la source), `wav32f`, `wav24`,
     /// `wav16`, `flac24`. Absent ou inconnu = WAV 24 bits.
     format: Option<String>,
+    /// Filtre passe-haut appliqué en tête de chaîne, en Hz (0 = désactivé).
+    /// Retire le vent et les bruits de manipulation avant les mesures de
+    /// normalisation ; jamais appliqué au fichier source.
+    #[serde(default)]
+    high_pass_hz: u32,
     /// Métadonnées embarquées (aplaties dans la requête).
     #[serde(flatten)]
     metadata: SourceMetadata,
@@ -290,21 +295,40 @@ async fn scan_files(roots: Vec<String>) -> Result<Vec<FileEntry>, String> {
 /// (loudnorm) en une seule passe FFmpeg. Valeurs non finies (-inf, silence
 /// numérique) sont renvoyées en null.
 #[tauri::command]
-async fn measure_levels(path: String) -> Result<LevelsResult, String> {
+async fn measure_levels(
+    // Bornes optionnelles : mesure d'une région (normalisation d'écoute)
+    // plutôt que du fichier entier.
+    path: String,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> Result<LevelsResult, String> {
     // Async : la passe ffmpeg (plusieurs secondes sur les longs fichiers)
     // doit rester hors du fil IPC, sinon toutes les commandes et tous les
     // protocoles de la webview sont bloqués pendant la mesure.
-    tauri::async_runtime::spawn_blocking(move || measure_levels_impl(path))
+    tauri::async_runtime::spawn_blocking(move || measure_levels_impl(path, start_sec, end_sec))
         .await
         .map_err(|e| format!("tâche interrompue : {e}"))?
 }
 
-fn measure_levels_impl(path: String) -> Result<LevelsResult, String> {
-    let output = Command::new("ffmpeg")
-        .args([
-            "-hide_banner", "-nostats", "-i", &path, "-map", "a:0",
-            "-af", "volumedetect,loudnorm=print_format=json", "-f", "null", "-",
-        ])
+fn measure_levels_impl(
+    path: String,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> Result<LevelsResult, String> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-nostats"]);
+    if let Some(s) = start_sec {
+        cmd.arg("-ss").arg(format!("{s}"));
+    }
+    if let Some(e) = end_sec {
+        let dur = (e - start_sec.unwrap_or(0.0)).max(0.0);
+        cmd.arg("-t").arg(format!("{dur}"));
+    }
+    cmd.args([
+        "-i", &path, "-map", "a:0",
+        "-af", "volumedetect,loudnorm=print_format=json", "-f", "null", "-",
+    ]);
+    let output = cmd
         .output()
         .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"))?;
     if !output.status.success() {
@@ -518,11 +542,18 @@ fn source_meta(path: &str) -> Option<(u64, u64)> {
 
 
 /// Mesure le pic (max_volume) du segment en dB via le filtre volumedetect.
-fn measure_peak_db(src: &str, start: f64, end: f64) -> Result<f64, String> {
+fn measure_peak_db(src: &str, start: f64, end: f64, high_pass_hz: u32) -> Result<f64, String> {
+    // Le passe-haut de la mesure doit être celui de l'export : le pic est
+    // mesuré sur le signal réellement écrit, une fois le grave retiré.
+    let af = if high_pass_hz > 0 {
+        format!("highpass=f={high_pass_hz}:poles=2,volumedetect")
+    } else {
+        "volumedetect".to_string()
+    };
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner", "-ss", &format!("{start}"), "-t", &format!("{}", end - start),
-            "-i", src, "-map", "a", "-af", "volumedetect", "-f", "null", "-",
+            "-i", src, "-map", "a", "-af", &af, "-f", "null", "-",
         ])
         .output()
         .map_err(|e| format!("ffmpeg introuvable : {e}"))?;
@@ -1113,9 +1144,35 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     let mut filters: Vec<String> = Vec::new();
     let mut peak_gain: Option<f64> = None;
 
+    // Passe-haut (coupe-bas) en tête de chaîne, filtre Butterworth sans
+    // résonance : le vent et les bruits de manipulation sous la coupure sont
+    // retirés avant tout le reste, l'énergie infrasonore ne fausse ni les
+    // fondus ni la mesure de normalisation.
+    if request.high_pass_hz > 0 {
+        filters.push(format!("highpass=f={}:poles=2", request.high_pass_hz));
+    }
+
+    let fade_in = request.fade_in_ms as f64 / 1000.0;
+    let fade_out = request.fade_out_ms as f64 / 1000.0;
+    if fade_in > 0.0 {
+        filters.push(format!("afade=t=in:st=0:d={fade_in:.3}"));
+    }
+    if fade_out > 0.0 {
+        let out_start = (duration - fade_out).max(0.0);
+        filters.push(format!("afade=t=out:st={out_start:.3}:d={fade_out:.3}"));
+    }
+
+    // Normalisation en bout de chaîne : elle mesure et corrige le signal
+    // filtré. Pour Peak, la passe de mesure `volumedetect` applique le même
+    // passe-haut afin que le gain atteigne exactement la cible dBFS.
     match request.normalization.as_str() {
         "peak" => {
-            let current_peak = measure_peak_db(&request.src_path, request.start_sec, request.end_sec)?;
+            let current_peak = measure_peak_db(
+                &request.src_path,
+                request.start_sec,
+                request.end_sec,
+                request.high_pass_hz,
+            )?;
             let gain = request.target_db - current_peak;
             peak_gain = Some(gain);
             filters.push(format!("volume={gain:.2}dB"));
@@ -1128,16 +1185,6 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
             ));
         }
         _ => {}
-    }
-
-    let fade_in = request.fade_in_ms as f64 / 1000.0;
-    let fade_out = request.fade_out_ms as f64 / 1000.0;
-    if fade_in > 0.0 {
-        filters.push(format!("afade=t=in:st=0:d={fade_in:.3}"));
-    }
-    if fade_out > 0.0 {
-        let out_start = (duration - fade_out).max(0.0);
-        filters.push(format!("afade=t=out:st={out_start:.3}:d={fade_out:.3}"));
     }
 
     let output_file_name = if request

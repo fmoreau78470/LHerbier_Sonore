@@ -52,6 +52,8 @@ export interface ExportRegionRequest {
   outputFileName: string;
   /** Format de sortie (voir OutputFormat) ; absent = WAV 24 bits. */
   format?: OutputFormat;
+  /** Filtre passe-haut à l'export, en Hz (0 ou absent = désactivé). */
+  highPassHz?: number;
   /** Description libre : contexte (lieu, météo, matériel…). */
   comment?: string;
   /** FXName complet (title / INAM). */
