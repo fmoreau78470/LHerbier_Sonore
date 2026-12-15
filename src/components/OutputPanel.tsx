@@ -270,7 +270,7 @@ function LevelKnob({
         className="text-[10px]"
         style={{ color: 'var(--text-soft)', letterSpacing: '0.18em' }}
       >
-        LEVEL
+        Volume
       </span>
       <svg
         ref={svgRef}
@@ -376,7 +376,7 @@ function NormModeKnob({
   const idx = Math.max(0, NORM_MODES.findIndex((m) => m.value === value));
   return (
     <Knob
-      topLabel="NORM"
+      topLabel="Norme"
       topTitle="Normalisation d'écoute : cale la région sélectionnée (ou le fichier entier) sur la cible pendant l'écoute — n'affecte ni le fichier ni l'export"
       t={idx / (n - 1)}
       onT={(nt) => onChange(NORM_MODES[Math.round(nt * (n - 1))].value)}
@@ -410,7 +410,7 @@ function NormTargetKnob({
     Math.min(NORM_TARGET_MAX_DB, Math.max(NORM_TARGET_MIN_DB, Math.round(db * 2) / 2));
   return (
     <Knob
-      topLabel="CIBLE"
+      topLabel="Cible"
       topTitle="Niveau cible de la normalisation d'écoute (dBFS ou LUFS selon le mode)"
       t={(valueDb - NORM_TARGET_MIN_DB) / range}
       onT={(nt) => onChange(clampDb(NORM_TARGET_MIN_DB + nt * range))}

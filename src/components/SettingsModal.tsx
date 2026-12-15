@@ -282,7 +282,7 @@ export default function SettingsModal({
             <span className="label">Micro-fondus</span>
             <div className="flex gap-3 mt-1">
               <Knob
-                topLabel="FONDU E"
+                topLabel="Entrée"
                 topTitle="Durée du fondu d'entrée, en millisecondes (0 à 200)"
                 t={fadeIn / 200}
                 onT={(nt) => setFadeInValue(Math.round(nt * 200))}
@@ -296,7 +296,7 @@ export default function SettingsModal({
                 }
               />
               <Knob
-                topLabel="FONDU S"
+                topLabel="Sortie"
                 topTitle="Durée du fondu de sortie, en millisecondes (0 à 200)"
                 t={fadeOut / 200}
                 onT={(nt) => setFadeOutValue(Math.round(nt * 200))}
@@ -349,7 +349,7 @@ export default function SettingsModal({
             <span className="label">Normalisation</span>
             <div className="flex gap-3 mt-1">
               <Knob
-                topLabel="NORM"
+                topLabel="Norme"
                 topTitle="Normalisation des exports : désactivée, crête (dBFS) ou intensité intégrée (LUFS)"
                 t={EXPORT_NORM_MODES.findIndex((m) => m.value === normMode) / (EXPORT_NORM_MODES.length - 1)}
                 onT={(nt) =>
@@ -369,7 +369,7 @@ export default function SettingsModal({
                 }
               />
               <Knob
-                topLabel="CIBLE"
+                topLabel="Cible"
                 topTitle="Niveau cible de la normalisation des exports (dBFS ou LUFS selon le mode)"
                 t={(targetNum - EXPORT_TARGET_MIN_DB) / (EXPORT_TARGET_MAX_DB - EXPORT_TARGET_MIN_DB)}
                 onT={(nt) =>
