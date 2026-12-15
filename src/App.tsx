@@ -194,6 +194,7 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
         return; // Ne pas déclencher Lecture/Pause pendant la saisie (mots clés, etc.)
       }
+      if (document.querySelector('[data-modal-open]')) return; // modale ouverte (Paramètres…)
       e.preventDefault();
       playPauseRef.current?.();
     };

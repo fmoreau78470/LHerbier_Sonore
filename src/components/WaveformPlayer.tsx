@@ -517,6 +517,9 @@ export default function WaveformPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
   const [vZoom, setVZoom] = useState(1);
+  // Plage de la région sélectionnée (état réactif pour l'affichage
+  // « Sélection : début → fin (durée) » près des contrôles de lecture).
+  const [selRange, setSelRange] = useState<RegionSelection | null>(null);
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
@@ -715,6 +718,7 @@ export default function WaveformPlayer({
 
     const select = (region: Region) => {
       selectedRegionRef.current = region;
+      setSelRange({ start: region.start, end: region.end });
       onRegionChange({ start: region.start, end: region.end });
     };
 
@@ -742,6 +746,7 @@ export default function WaveformPlayer({
     });
     regions.on('region-updated', (region: Region) => {
       if (region === selectedRegionRef.current) {
+        setSelRange({ start: region.start, end: region.end });
         onRegionChange({ start: region.start, end: region.end });
       }
     });
@@ -951,6 +956,7 @@ export default function WaveformPlayer({
     setPlaying(false);
     setCurrentTime(0);
     setTotalTime(0);
+    setSelRange(null);
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [audioPath, sourcePath]);
@@ -985,8 +991,116 @@ export default function WaveformPlayer({
   const clearRegions = () => {
     regionsRef.current?.clearRegions();
     selectedRegionRef.current = null;
+    setSelRange(null);
     onRegionChange(null);
   };
+
+  // Raccourcis de montage à la volée (comme la touche Espace : ignorés dans
+  // les champs de saisie, sous une modale ouverte, ou avec Ctrl/Cmd/Alt) :
+  // I / O posent les points d'entrée et de sortie à la tête de lecture,
+  // Échap / Suppr effacent la région, les flèches déplacent la tête (Maj :
+  // pas fin), Début revient au début de région (ou à 0:00).
+  useEffect(() => {
+    /** La région mémorisée est-elle encore vivante dans le plugin ? */
+    const liveRegion = () => {
+      const region = selectedRegionRef.current;
+      return region && regionsRef.current?.getRegions().includes(region) ? region : null;
+    };
+    // setOptions ne déclenche pas « region-updated » (réservé aux poignées) :
+    // la propagation vers l'app et l'affichage est faite ici.
+    const applyRegion = (region: Region, start: number, end: number) => {
+      region.setOptions({ start, end });
+      selectedRegionRef.current = region;
+      setSelRange({ start, end });
+      onRegionChange({ start, end });
+    };
+    // Poser un point d'entrée/sortie au clavier ne doit pas soudainement
+    // boucler la lecture sur la région ainsi créée : la boucle est coupée.
+    const disableLoop = () => {
+      loopRef.current = false;
+      setLoopOn(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
+        return;
+      }
+      if (document.querySelector('[data-modal-open]')) return;
+      const ws = wsRef.current;
+      if (!ws) return;
+      const duration = ws.getDuration();
+      if (!(duration > 0)) return;
+      const key = e.key;
+      // I : point d'entrée — la tête devient le début de la région.
+      if (key === 'i' || key === 'I') {
+        e.preventDefault();
+        const t = ws.getCurrentTime();
+        const region = liveRegion();
+        if (region) {
+          // In posé après l'ancien Out : la fin repart de la tête (+2 s,
+          // bornée à la durée) pour garder une région valide.
+          const end = t >= region.end - 1e-6 ? Math.min(duration, t + 2) : region.end;
+          if (end - t < 0.01) return;
+          disableLoop();
+          applyRegion(region, t, end);
+        } else {
+          // Nouvelle région : de la tête jusqu'à la fin du fichier — ou
+          // 5 s seulement au-delà de la tête quand le reste est long
+          // (au-delà de 60 s) ; bornée à la durée totale.
+          const end = Math.min(duration, duration - t > 60 ? t + 5 : duration);
+          disableLoop();
+          regionsRef.current?.addRegion({ start: t, end, color: readThemeColors().region });
+        }
+        return;
+      }
+      // O : point de sortie — la tête devient la fin de la région.
+      if (key === 'o' || key === 'O') {
+        e.preventDefault();
+        const t = ws.getCurrentTime();
+        const region = liveRegion();
+        if (region) {
+          // Out posé avant l'ancien In : le début recule à 2 s avant la
+          // tête (borné à 0) pour garder une région valide.
+          const start = t <= region.start + 1e-6 ? Math.max(0, t - 2) : region.start;
+          if (t - start < 0.01) return;
+          disableLoop();
+          applyRegion(region, start, t);
+        } else if (t >= 0.01) {
+          disableLoop();
+          regionsRef.current?.addRegion({ start: 0, end: t, color: readThemeColors().region });
+        }
+        return;
+      }
+      // Échap / Suppr : effacer la région active.
+      if (key === 'Escape' || key === 'Delete' || key === 'Backspace') {
+        if (selectedRegionRef.current || regionsRef.current?.getRegions().length) {
+          e.preventDefault();
+          clearRegions();
+        }
+        return;
+      }
+      // Flèches : déplacer la tête de ±1 s (Maj : ±0,1 s).
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        e.preventDefault();
+        const step = (e.shiftKey ? 0.1 : 1) * (key === 'ArrowLeft' ? -1 : 1);
+        // Juste sous la fin : chercher exactement à la durée déclencherait
+        // « ended » et mettrait en pause.
+        ws.setTime(Math.max(0, Math.min(ws.getCurrentTime() + step, duration - 0.005)));
+        return;
+      }
+      // Début : tête au début de la région (ou à 0:00 sans région).
+      if (key === 'Home') {
+        e.preventDefault();
+        const region = liveRegion();
+        ws.setTime(region ? region.start : 0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (gainNodeRef.current) {
@@ -1273,11 +1387,14 @@ export default function WaveformPlayer({
           <span className="text-sm tabular-nums ml-2" style={{ color: 'var(--text-soft)' }}>
             {formatDuration(currentTime)} / {formatDuration(totalTime)}
           </span>
-          <div className="ml-auto flex items-center gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
-            <button className="btn" onClick={clearRegions} disabled={!ready} title="Effacer toutes les régions">
-              Effacer régions
-            </button>
-          </div>
+          {selRange && (
+            <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-soft)' }}>
+              <span className="tabular-nums" style={{ color: 'var(--accent-strong)' }}>
+                Sélection : {formatDuration(selRange.start)} → {formatDuration(selRange.end)} (
+                {formatDuration(selRange.end - selRange.start)})
+              </span>
+            </div>
+          )}
         </div>
         <div className="relative">
           <div ref={containerRef} className="min-h-[120px]" />
@@ -1295,9 +1412,10 @@ export default function WaveformPlayer({
         </div>
         <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
           Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
-          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
-          zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
-          Alt + clic : réinitialiser les zooms.
+          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). I / O :
+          début/fin de région ; Flèches : ±1 s (Maj : ±0,1 s) ; Début : début de région ; Échap : effacer
+          la région. Molette : zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette :
+          zoom vertical ; Alt + clic : réinitialiser les zooms.
         </p>
       </div>
       <div
