@@ -52,8 +52,32 @@ export interface ExportRegionRequest {
   outputFileName: string;
   /** Format de sortie (voir OutputFormat) ; absent = WAV 24 bits. */
   format?: OutputFormat;
-  /** Description libre écrite dans les métadonnées (comment BWF/RIFF). */
+  /** Description libre : contexte (lieu, météo, matériel…). */
   comment?: string;
+  /** FXName complet (title / INAM). */
+  title?: string;
+  /** CreatorID (artist / IART et origine BWF). */
+  artist?: string;
+  /** SourceID (album / IPRD). */
+  album?: string;
+  /** CatID + catégorie/sous-catégorie (genre / IGNR). */
+  genre?: string;
+  /** Mots clés d'écoute (repris dans le commentaire). */
+  keywords?: string[];
+  /** CatID officiel (rappel [UCS: …] et référence d'origine BWF). */
+  catId?: string;
+  /** Catégorie principale UCS (balise UCS_Category). */
+  category?: string;
+  /** Sous-catégorie UCS (balise UCS_SubCategory). */
+  subcategory?: string;
+  /** Lieu (localisation géographique). */
+  place?: string;
+  /** Enregistreur. */
+  recorder?: string;
+  /** Microphone. */
+  microphone?: string;
+  /** Perspective (Proche / Moyenne / Lointaine…). */
+  perspective?: string;
 }
 
 export interface ExportResult {

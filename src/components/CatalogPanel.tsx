@@ -16,6 +16,7 @@ import {
   searchCategories,
 } from '../utils/ucsHelpers';
 import type { RegionSelection } from './WaveformPlayer';
+import AutocompleteInput, { rememberHistory } from './AutocompleteInput';
 
 const CATEGORIES = ucsData as UcsCategory[];
 const MAX_KEYWORDS = 5;
@@ -66,6 +67,10 @@ export default function CatalogPanel({
   const [creatorId, setCreatorId] = useState(() => localStorage.getItem('herbier.creatorId') ?? '');
   const [sourceId, setSourceId] = useState(() => localStorage.getItem('herbier.sourceId') ?? '');
   const [freeDescription, setFreeDescription] = useState('');
+  const [place, setPlace] = useState('');
+  const [recorder, setRecorder] = useState('');
+  const [microphone, setMicrophone] = useState('');
+  const [perspective, setPerspective] = useState('');
   const [stripAccents, setStripAccents] = useState(true);
   const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -107,14 +112,11 @@ export default function CatalogPanel({
    * clés, remis à zéro) sont repris du fichier. Sinon le formulaire reste tel quel.
    */
   const prefilledPathRef = useRef<string | null>(null);
-  /** Commentaire des métadonnées de la source courante (null : pas encore lu). */
-  const commentReadRef = useRef<string | null>(null);
   /** La source courante est déjà conforme UCS : l'export renomme sur place. */
   const [isUcsSource, setIsUcsSource] = useState(false);
   useEffect(() => {
     if (!exportPath || prefilledPathRef.current === exportPath) return;
     prefilledPathRef.current = exportPath;
-    commentReadRef.current = null;
     setIsUcsSource(false);
     const base = exportPath.split(/[\\/]/).pop() ?? '';
     const stem = base.replace(/\.[^.]+$/, '');
@@ -160,21 +162,38 @@ export default function CatalogPanel({
       setSourceId(v);
       localStorage.setItem('herbier.sourceId', v);
     }
-    // Description libre : relue depuis les métadonnées du fichier
-    // (commentaire BWF/RIFF, écrit à l'export). Ignorée si l'utilisateur
-    // a déjà changé de fichier entre-temps.
-    void invoke<string | null>('read_source_comment', { path: exportPath })
-      .then((comment) => {
-        if (prefilledPathRef.current === exportPath) {
-          commentReadRef.current = comment ?? '';
-          setFreeDescription(comment ?? '');
+    // Métadonnées individuelles : chaque champ structuré est relu dans sa
+    // propre balise (UCS_* en ID3/TXXX ou Vorbis comment) ; la description
+    // libre reçoit uniquement le commentaire (ICMT/bext) — jamais les champs
+    // structurés. Ignoré si l'utilisateur a déjà changé de fichier entre-temps.
+    void invoke<Record<string, string>>('read_source_tags', { path: exportPath })
+      .then((tags) => {
+        if (prefilledPathRef.current !== exportPath) return;
+        const tag = (key: string) => tags[key]?.trim() ?? '';
+        setFreeDescription(tag('comment'));
+        setPlace(tag('UCS_Location'));
+        setRecorder(tag('UCS_Recorder'));
+        setMicrophone(tag('UCS_Microphone'));
+        setPerspective(tag('UCS_MicPerspective'));
+        const keywordsFromTags = tag('UCS_Keywords')
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+          .slice(0, MAX_KEYWORDS);
+        setKeywords(keywordsFromTags);
+        const artist = cleanId(tag('artist'));
+        if (artist) {
+          setCreatorId(artist);
+          localStorage.setItem('herbier.creatorId', artist);
+        }
+        const album = cleanId(tag('album'));
+        if (album) {
+          setSourceId(album);
+          localStorage.setItem('herbier.sourceId', album);
         }
       })
       .catch(() => {
-        if (prefilledPathRef.current === exportPath) {
-          commentReadRef.current = '';
-          setFreeDescription('');
-        }
+        if (prefilledPathRef.current === exportPath) setFreeDescription('');
       });
   }, [exportPath]);
 
@@ -215,6 +234,26 @@ export default function CatalogPanel({
       setExportStatus({ kind: 'err', text: 'Choisissez une catégorie UCS (CatID).' });
       return;
     }
+    // Chaque clic sur le bouton d'export mémorise les valeurs renseignées
+    // dans les historiques d'autocomplétion (sans doublon).
+    rememberOriginHistory();
+    const metadata = {
+      comment: freeDescription,
+      title: fxName,
+      artist: creatorId,
+      album: sourceId,
+      genre: `${selectedCat.catId} - ${selectedCat.category}${
+        selectedCat.subcategory ? ` (${selectedCat.subcategory})` : ''
+      }`,
+      keywords,
+      catId: selectedCat.catId,
+      category: selectedCat.category,
+      subcategory: selectedCat.subcategory,
+      place,
+      recorder,
+      microphone,
+      perspective,
+    };
     // Source déjà conforme UCS : simple renommage sur place (compléter ou
     // corriger le catalogage), sans réencodage — ni format, ni normalisation.
     if (isUcsSource && exportPath) {
@@ -229,17 +268,17 @@ export default function CatalogPanel({
           sourceId,
           extension: ext,
         });
-        // Le commentaire n'est réécrit (copie de flux, sans réencodage) que
-        // si la description libre a été modifiée depuis la lecture du fichier.
-        const commentChanged = freeDescription !== (commentReadRef.current ?? '');
+        // Les métadonnées complètes sont réécrites dans le fichier (copie de
+        // flux, sans réencodage) ; le fichier est déplacé seulement si le nom
+        // a changé.
         const result = await invoke<{
           newPath: string;
-          commentUpdated: boolean;
+          metadataUpdated: boolean;
           warning: string | null;
         }>('rename_source', {
           srcPath: exportPath,
           newName,
-          comment: commentChanged ? freeDescription : null,
+          metadata,
         });
         onProcessed(exportPath);
         setExportStatus({
@@ -304,7 +343,9 @@ export default function CatalogPanel({
         outputDir,
         outputFileName: previewName,
         format: outputFormat,
-        comment: freeDescription,
+        // Métadonnées embarquées (RIFF INFO/BWF, lisibles par Soundly,
+        // Soundminer, Reaper).
+        ...metadata,
       };
       const result = await invoke<{ outputPath: string }>('export_region', { request });
       onProcessed(exportPath);
@@ -335,9 +376,23 @@ export default function CatalogPanel({
     setKeywordDraft('');
     setKeywordNotice(null);
     setFreeDescription('');
+    setPlace('');
+    setRecorder('');
+    setMicrophone('');
+    setPerspective('');
     setSourceId('');
     localStorage.setItem('herbier.sourceId', '');
     setExportStatus(null);
+  };
+
+  /** Mémorise les valeurs « Origine et matériel » dans les historiques. */
+  const rememberOriginHistory = () => {
+    rememberHistory('creator', creatorId);
+    rememberHistory('source', sourceId);
+    rememberHistory('place', place);
+    rememberHistory('recorder', recorder);
+    rememberHistory('mic', microphone);
+    rememberHistory('perspective', perspective);
   };
 
   return (
@@ -501,42 +556,76 @@ export default function CatalogPanel({
 
       {/* Identifiants */}
       <div className="grid grid-cols-2 gap-3">
-        <div>
-          <span className="label">CreatorID</span>
-          <input
-            className="input uppercase"
-            placeholder="MPR"
-            maxLength={8}
-            value={creatorId}
-            onChange={(e) => {
-              const v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-              setCreatorId(v);
-              persistIds(v, sourceId);
-            }}
+        <AutocompleteInput
+          storageKey="creator"
+          label="CreatorID"
+          placeholder="MPR"
+          maxLength={8}
+          inputClassName="input uppercase"
+          value={creatorId}
+          onChange={(v) => {
+            const clean = v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            setCreatorId(clean);
+            persistIds(clean, sourceId);
+          }}
+        />
+        <AutocompleteInput
+          storageKey="source"
+          label="SourceID (optionnel)"
+          placeholder="Projet ou session (ex. SOLOGNE)"
+          maxLength={12}
+          inputClassName="input uppercase"
+          value={sourceId}
+          onChange={(v) => {
+            const clean = v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            setSourceId(clean);
+            persistIds(creatorId, clean);
+          }}
+        />
+      </div>
+
+      {/* Origine et matériel : écrites dans les métadonnées à l'export. */}
+      <div>
+        <span className="label">Origine et matériel</span>
+        <div className="grid grid-cols-2 gap-3 mt-1">
+          <AutocompleteInput
+            storageKey="place"
+            label="Lieu"
+            placeholder="Sologne"
+            value={place}
+            onChange={setPlace}
           />
-        </div>
-        <div>
-          <span className="label">SourceID (optionnel)</span>
-          <input
-            className="input uppercase"
-            placeholder="ZOOMF6"
-            maxLength={12}
-            value={sourceId}
-            onChange={(e) => {
-              const v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-              setSourceId(v);
-              persistIds(creatorId, v);
-            }}
+          <AutocompleteInput
+            storageKey="recorder"
+            label="Enregistreur"
+            placeholder="Zoom F6"
+            value={recorder}
+            onChange={setRecorder}
+          />
+          <AutocompleteInput
+            storageKey="mic"
+            label="Microphone"
+            placeholder="Sennheiser MKH 8040"
+            value={microphone}
+            onChange={setMicrophone}
+          />
+          <AutocompleteInput
+            storageKey="perspective"
+            label="Perspective"
+            placeholder="Proche"
+            value={perspective}
+            onChange={setPerspective}
+            suggestions={['Proche', 'Moyenne', 'Lointaine']}
           />
         </div>
       </div>
 
       {/* Description libre */}
       <div>
-        <span className="label">Description libre (contexte, non exportée)</span>
+        <span className="label">Description libre (écrite dans les métadonnées WAV)</span>
         <textarea
           className="textarea"
-          placeholder="Moment de la journée, ambiance détaillée, micro utilisé…"
+          placeholder="Lieu précis, météo, moment de la journée, micro/enregistreur utilisé…"
           value={freeDescription}
           onChange={(e) => setFreeDescription(e.target.value)}
         />

@@ -56,6 +56,38 @@ pub struct LevelsResult {
     lufs_i: Option<f64>,
 }
 
+/// Champs de métadonnées embarquées, communs à l'export et au renommage.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMetadata {
+    /// Description libre : contexte (lieu, météo, matériel…).
+    comment: Option<String>,
+    /// FXName complet (title / INAM).
+    title: Option<String>,
+    /// CreatorID (artist / IART et origine BWF).
+    artist: Option<String>,
+    /// SourceID (album / IPRD).
+    album: Option<String>,
+    /// CatID + catégorie/sous-catégorie (genre / IGNR).
+    genre: Option<String>,
+    /// Mots clés d'écoute (repris dans le commentaire).
+    keywords: Option<Vec<String>>,
+    /// CatID officiel (rappel [UCS: …] et référence d'origine BWF).
+    cat_id: Option<String>,
+    /// Catégorie principale UCS (ex. `Pas`).
+    category: Option<String>,
+    /// Sous-catégorie UCS (ex. `Humain`).
+    subcategory: Option<String>,
+    /// Lieu (localisation géographique).
+    place: Option<String>,
+    /// Enregistreur.
+    recorder: Option<String>,
+    /// Microphone.
+    microphone: Option<String>,
+    /// Perspective (Proche / Moyenne / Lointaine…).
+    perspective: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
@@ -71,8 +103,9 @@ pub struct ExportRequest {
     /// Format de sortie : `source` (comme la source), `wav32f`, `wav24`,
     /// `wav16`, `flac24`. Absent ou inconnu = WAV 24 bits.
     format: Option<String>,
-    /// Description libre écrite dans les métadonnées (comment BWF/RIFF).
-    comment: Option<String>,
+    /// Métadonnées embarquées (aplaties dans la requête).
+    #[serde(flatten)]
+    metadata: SourceMetadata,
 }
 
 #[derive(Serialize)]
@@ -130,22 +163,17 @@ fn probe_audio(path: String) -> Result<AudioMetadata, String> {
     })
 }
 
-/// Commentaire (métadonnée `comment`/ICMT) du fichier, ou None s'il est absent.
+/// Toutes les balises de métadonnées (RIFF INFO, bext, ID3…) du fichier,
+/// pour relire chaque champ structuré individuellement.
 #[tauri::command]
-async fn read_source_comment(path: String) -> Result<Option<String>, String> {
+async fn read_source_tags(path: String) -> Result<serde_json::Value, String> {
     // FFprobe peut prendre quelques centaines de millisecondes : hors du fil IPC.
     tauri::async_runtime::spawn_blocking(move || {
         let v = run_ffprobe(&path)?;
-        let tags = &v["format"]["tags"];
-        Ok(["comment", "COMMENT", "ICMT"]
-            .iter()
-            .find_map(|key| tags[key].as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string))
+        Ok(v["format"]["tags"].clone())
     })
     .await
-    .map_err(|e| format!("lecture du commentaire interrompue : {e}"))?
+    .map_err(|e| format!("lecture des métadonnées interrompue : {e}"))?
 }
 
 #[tauri::command]
@@ -553,51 +581,97 @@ fn source_format(src_path: &str) -> Result<(String, String), String> {
     }
 }
 
-/// Résultat d'un renommage : nouveau chemin et état de la mise à jour du
-/// commentaire (le renommage réussit même si la réécriture échoue).
+/// Résultat d'un renommage : nouveau chemin et état de la mise à jour des
+/// métadonnées (le renommage réussit même si la réécriture échoue).
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RenameResult {
     new_path: String,
-    comment_updated: bool,
+    metadata_updated: bool,
     warning: Option<String>,
 }
 
-/// Réécrit le commentaire (métadonnée `comment`/ICMT) d'un fichier audio sans
-/// réencoder : copie de flux ffmpeg vers un fichier temporaire puis remplacement.
-fn rewrite_source_comment(path: &Path, comment: &str) -> Result<(), String> {
+/// Réécrit les métadonnées d'un fichier audio sans réencoder : copie de flux
+/// ffmpeg vers un fichier temporaire puis remplacement. Le contenu ffmetadata
+/// (déjà construit) remplace les métadonnées existantes du fichier.
+fn rewrite_source_metadata(path: &Path, ffmeta: &str, is_wav: bool) -> Result<(), String> {
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "fichier".to_string());
-    let tmp = path.with_file_name(format!(".herbier_tmp_{name}"));
-    let _ = std::fs::remove_file(&tmp);
-    let output = Command::new("ffmpeg")
-        .args(["-y", "-v", "error", "-i"])
+    let meta_tmp = path.with_file_name(format!(".herbier_meta_{name}.txt"));
+    let audio_tmp = path.with_file_name(format!(".herbier_tmp_{name}"));
+    std::fs::write(&meta_tmp, ffmeta)
+        .map_err(|e| format!("écriture des métadonnées impossible : {e}"))?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-i"])
         .arg(path)
-        .args(["-map", "0", "-c", "copy", "-metadata"])
-        .arg(format!("comment={comment}"))
-        .arg(&tmp)
+        .args(["-f", "ffmetadata", "-i"])
+        .arg(&meta_tmp)
+        .args(["-map_metadata", "1"]);
+    if is_wav {
+        cmd.args(["-write_bext", "1", "-rf64", "auto"]);
+    }
+    cmd.args(["-c:a", "copy"]).arg(&audio_tmp);
+    let run_result = cmd
         .output()
-        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"))?;
+        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"));
+    let _ = std::fs::remove_file(&meta_tmp);
+    let output = run_result?;
     if !output.status.success() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&audio_tmp);
         let tail = String::from_utf8_lossy(&output.stderr);
         let last = tail.lines().last().unwrap_or("erreur ffmpeg");
         return Err(last.to_string());
     }
     std::fs::remove_file(path).map_err(|e| format!("remplacement impossible : {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("remplacement impossible : {e}"))?;
+    std::fs::rename(&audio_tmp, path).map_err(|e| format!("remplacement impossible : {e}"))?;
+    // Balises dédiées UCS pour le WAV : chunk ID3v2.3 (le muxer RIFF de
+    // ffmpeg n'écrit pas les clés personnalisées).
+    if is_wav {
+        append_id3_chunks_from_meta(path, ffmeta)?;
+    }
     Ok(())
 }
 
+/// Extrait les paires UCS_* d'un contenu ffmetadata et les ajoute en chunk
+/// ID3v2.3 au fichier WAV.
+fn append_id3_chunks_from_meta(path: &Path, ffmeta: &str) -> Result<(), String> {
+    let mut frames: Vec<(&str, String)> = Vec::new();
+    for line in ffmeta.lines().skip(1) {
+        if let Some((key, value)) = line.split_once('=') {
+            if key.starts_with("UCS_") {
+                // Déséchappement ffmetadata : \x -> x (y compris \ + retour).
+                let mut unescaped = String::with_capacity(value.len());
+                let mut chars = value.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('\n') => unescaped.push('\n'),
+                            Some(other) => unescaped.push(other),
+                            None => {}
+                        }
+                    } else {
+                        unescaped.push(c);
+                    }
+                }
+                frames.push((Box::leak(key.to_string().into_boxed_str()), unescaped));
+            }
+        }
+    }
+    append_id3_chunks(path, &frames).map_err(|e| e.to_string())
+}
+
 /// Renomme sur place un fichier source déjà conforme UCS (compléter/modifier
-/// le catalogage sans réencoder : ni format, ni normalisation). Si `comment`
-/// est fourni, le commentaire des métadonnées est mis à jour (copie de flux).
+/// le catalogage sans réencoder : ni format, ni normalisation). Si `metadata`
+/// est fourni, les métadonnées sont réécrites (copie de flux). Un renommage à
+/// nom identique ne déplace pas le fichier : seules les métadonnées sont mises
+/// à jour.
 #[tauri::command]
 async fn rename_source(
     src_path: String,
     new_name: String,
-    comment: Option<String>,
+    metadata: Option<SourceMetadata>,
 ) -> Result<RenameResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if new_name.contains('/') || new_name.contains('\\') || new_name.contains("..") {
@@ -611,26 +685,46 @@ async fn rename_source(
             .parent()
             .ok_or_else(|| "chemin sans dossier parent".to_string())?;
         let dest = dir.join(&new_name);
-        if dest.exists() {
-            return Err(format!("un fichier nommé « {new_name} » existe déjà dans le dossier"));
+        let same_name = dest
+            .file_name()
+            .zip(src.file_name())
+            .map(|(d, s)| d.eq_ignore_ascii_case(s))
+            .unwrap_or(false);
+        if !same_name {
+            if dest.exists() {
+                return Err(format!(
+                    "un fichier nommé « {new_name} » existe déjà dans le dossier"
+                ));
+            }
+            std::fs::rename(src, &dest).map_err(|e| {
+                format!("renommage impossible (fichier ouvert dans la lecture ?) : {e}")
+            })?;
         }
-        std::fs::rename(src, &dest).map_err(|e| {
-            format!("renommage impossible (fichier ouvert dans la lecture ?) : {e}")
-        })?;
         let new_path = dest.to_string_lossy().to_string();
+        let is_wav = dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("wav"))
+            .unwrap_or(false);
         let mut result = RenameResult {
             new_path,
-            comment_updated: false,
+            metadata_updated: true,
             warning: None,
         };
-        if let Some(text) = comment.as_deref() {
-            match rewrite_source_comment(&dest, text) {
-                Ok(()) => result.comment_updated = true,
-                Err(e) => {
-                    result.warning =
-                        Some(format!("le commentaire n’a pas pu être mis à jour : {e}"))
-                }
-            }
+        if let Some(meta) = metadata.as_ref() {
+            result.metadata_updated = match build_ffmetadata(meta, is_wav) {
+                Some(ffmeta) => match rewrite_source_metadata(&dest, &ffmeta, is_wav) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        result.warning = Some(format!(
+                            "les métadonnées n’ont pas pu être écrites : {e}"
+                        ));
+                        false
+                    }
+                },
+                // Rien à écrire (tous les champs vides) : pas une erreur.
+                None => true,
+            };
         }
         Ok(result)
     })
@@ -644,6 +738,215 @@ async fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
     tauri::async_runtime::spawn_blocking(move || export_region_impl(request))
         .await
         .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+/// Échappe une valeur pour le format ffmetadata (=, ;, #, \ et saut de ligne
+/// sont préfixés d'une barre oblique inverse) : apostrophes, virgules et
+/// caractères accentués passent tels quels.
+fn escape_ffmetadata(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '=' | ';' | '#' | '\\' | '\n') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Renvoie la valeur trimmée d'un champ optionnel, ou None si vide.
+fn clean_field(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Métadonnées embarquées (compatibles Soundly, Soundminer, Reaper) : RIFF
+/// INFO/BWF pour le WAV, Vorbis comments pour le FLAC. Renvoie le contenu
+/// d'un fichier ffmetadata, ou None s'il n'y a rien à écrire. `is_wav` ajoute
+/// les champs propres au chunk BWF (`bext`) : origine et référence d'origine.
+fn build_ffmetadata(metadata: &SourceMetadata, is_wav: bool) -> Option<String> {
+    let title = clean_field(&metadata.title);
+    let artist = clean_field(&metadata.artist);
+    let album = clean_field(&metadata.album);
+    let genre = clean_field(&metadata.genre);
+    let cat_id = clean_field(&metadata.cat_id);
+    let comment = clean_field(&metadata.comment);
+
+    let keywords: Vec<String> = metadata
+        .keywords
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .map(|k| k.trim())
+                .filter(|k| !k.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Chaque information vit dans sa balise dédiée : le commentaire (ICMT) et
+    // le champ description du chunk BWF (bext) reçoivent UNIQUEMENT la
+    // description libre — jamais les champs structurés « Origine et matériel ».
+    if title.is_none()
+        && artist.is_none()
+        && album.is_none()
+        && genre.is_none()
+        && cat_id.is_none()
+        && comment.is_none()
+        && clean_field(&metadata.category).is_none()
+        && clean_field(&metadata.subcategory).is_none()
+        && clean_field(&metadata.place).is_none()
+        && clean_field(&metadata.recorder).is_none()
+        && clean_field(&metadata.microphone).is_none()
+        && clean_field(&metadata.perspective).is_none()
+        && keywords.is_empty()
+    {
+        return None;
+    }
+
+    let mut meta = String::from(";FFMETADATA1\n");
+    let mut add = |key: &str, value: &str| {
+        meta.push_str(key);
+        meta.push('=');
+        meta.push_str(&escape_ffmetadata(value));
+        meta.push('\n');
+    };
+    if let Some(v) = title {
+        add("title", v);
+    }
+    if let Some(v) = artist {
+        add("artist", v);
+    }
+    if let Some(v) = album {
+        add("album", v);
+    }
+    if let Some(v) = genre {
+        add("genre", v);
+    }
+    if let Some(v) = comment {
+        // comment -> ICMT (RIFF INFO), description -> champ `description` du
+        // chunk BWF (bext) : la description libre seule.
+        add("comment", v);
+        add("description", v);
+    }
+    // Balises dédiées UCS : Vorbis comments pour le FLAC ; pour le WAV, le
+    // muxer RIFF ignore les clés personnalisées — elles sont écrites dans un
+    // chunk ID3v2.3 par `append_id3_chunks` (frames TXXX).
+    if let Some(v) = cat_id {
+        add("UCS_CatID", v);
+    }
+    if let Some(v) = clean_field(&metadata.category) {
+        add("UCS_Category", v);
+    }
+    if let Some(v) = clean_field(&metadata.subcategory) {
+        add("UCS_SubCategory", v);
+    }
+    if !keywords.is_empty() {
+        add("UCS_Keywords", &keywords.join(", "));
+    }
+    if let Some(v) = clean_field(&metadata.place) {
+        add("UCS_Location", v);
+    }
+    if let Some(v) = clean_field(&metadata.recorder) {
+        add("UCS_Recorder", v);
+    }
+    if let Some(v) = clean_field(&metadata.microphone) {
+        add("UCS_Microphone", v);
+    }
+    if let Some(v) = clean_field(&metadata.perspective) {
+        add("UCS_MicPerspective", v);
+    }
+    if is_wav {
+        // Chunk BWF : origine (CreatorID ou nom de l'application) et référence
+        // d'origine (CatID + SourceID, tronquée à 32 caractères par la norme).
+        add("originator", artist.unwrap_or("L'Herbier sonore"));
+        if let Some(cat) = cat_id {
+            let mut reference = cat.to_string();
+            if let Some(src) = album {
+                reference.push_str(src);
+            }
+            reference.truncate(32);
+            add("originator_reference", &reference);
+        }
+    }
+    Some(meta)
+}
+
+/// Paires TXXX (description, valeur) des champs structurés UCS.
+fn ucs_id3_frames(metadata: &SourceMetadata) -> Vec<(&'static str, String)> {
+    let keywords: Option<String> = metadata.keywords.as_ref().and_then(|list| {
+        let joined: Vec<&str> =
+            list.iter().map(|k| k.trim()).filter(|k| !k.is_empty()).collect();
+        if joined.is_empty() { None } else { Some(joined.join(", ")) }
+    });
+    let pairs: [(&'static str, Option<&str>); 8] = [
+        ("UCS_CatID", clean_field(&metadata.cat_id)),
+        ("UCS_Category", clean_field(&metadata.category)),
+        ("UCS_SubCategory", clean_field(&metadata.subcategory)),
+        ("UCS_Location", clean_field(&metadata.place)),
+        ("UCS_Recorder", clean_field(&metadata.recorder)),
+        ("UCS_Microphone", clean_field(&metadata.microphone)),
+        ("UCS_MicPerspective", clean_field(&metadata.perspective)),
+        ("UCS_Keywords", keywords.as_deref()),
+    ];
+    pairs
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| (key, v.to_string())))
+        .collect()
+}
+
+/// Encode un entier en « synchsafe » (ID3v2.4) : 4 octets de 7 bits chacun,
+/// bit de poids fort à 0.
+fn syncsafe(value: u32) -> [u8; 4] {
+    [
+        ((value >> 21) & 0x7F) as u8,
+        ((value >> 14) & 0x7F) as u8,
+        ((value >> 7) & 0x7F) as u8,
+        (value & 0x7F) as u8,
+    ]
+}
+
+/// Construit une étiquette ID3v2.4 : une frame TXXX (texte libre) par paire,
+/// textes en UTF-8. Tailles (étiquette et frames) en synchsafe — c'est le
+/// format que FFmpeg, Reaper et Soundminer savent tous relire.
+fn build_id3v2_tag(frames: &[(&str, String)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (description, value) in frames {
+        let mut data = vec![0x03u8]; // encodage : UTF-8 (v2.4 uniquement)
+        data.extend_from_slice(description.as_bytes());
+        data.push(0x00);
+        data.extend_from_slice(value.as_bytes());
+        data.push(0x00);
+        body.extend_from_slice(b"TXXX");
+        body.extend_from_slice(&syncsafe(data.len() as u32));
+        body.extend_from_slice(&[0x00, 0x00]); // indicateurs
+        body.extend_from_slice(&data);
+    }
+    let mut tag = Vec::with_capacity(10 + body.len());
+    tag.extend_from_slice(b"ID3");
+    tag.extend_from_slice(&[0x04, 0x00]); // version 2.4
+    tag.push(0x00); // indicateurs
+    tag.extend_from_slice(&syncsafe(body.len() as u32));
+    tag.extend_from_slice(&body);
+    tag
+}
+
+/// Ajoute un chunk RIFF `id3 ` en fin de fichier WAV (lu par Reaper,
+/// Soundminer, ffprobe…). Aligné sur 2 octets (octet de bourrage exclu de la
+/// taille déclarée, conformément à la norme RIFF).
+fn append_id3_chunks(path: &Path, frames: &[(&str, String)]) -> std::io::Result<()> {
+    if frames.is_empty() {
+        return Ok(());
+    }
+    use std::io::Write;
+    let tag = build_id3v2_tag(frames);
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    file.write_all(b"id3 ")?;
+    file.write_all(&(tag.len() as u32).to_le_bytes())?;
+    file.write_all(&tag)?;
+    if tag.len() % 2 == 1 {
+        file.write_all(&[0x00])?;
+    }
+    Ok(())
 }
 
 fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
@@ -664,6 +967,7 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
         // `wav24`, valeur absente ou inconnue : WAV 24 bits.
         _ => ("pcm_s24le".to_string(), "wav".to_string()),
     };
+    let is_wav = extension == "wav";
 
     let mut filters: Vec<String> = Vec::new();
     let mut peak_gain: Option<f64> = None;
@@ -723,26 +1027,55 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
         .arg(format!("{}", request.start_sec))
         .arg("-t")
         .arg(format!("{duration}"))
-        .args(["-i", &request.src_path, "-vn"]);
+        .args(["-i", &request.src_path]);
+
+    // Métadonnées (title, artist, album, genre, commentaire structuré, BWF)
+    // passées par un fichier ffmetadata temporaire : les sauts de ligne de la
+    // description et tous les caractères spéciaux y sont sûrs, sans échappement
+    // de la ligne de commande. `-write_bext`/`-rf64` n'existent que pour le WAV.
+    // Le fichier ffmetadata est une seconde entrée : les options de sortie
+    // (-vn, -af, -c:a…) doivent venir APRÈS cette entrée, sans quoi ffmpeg
+    // les applique (et les refuse) sur l'entrée ffmetadata.
+    let mut metadata_file: Option<std::path::PathBuf> = None;
+    if let Some(meta) = build_ffmetadata(&request.metadata, is_wav) {
+        let meta_path =
+            Path::new(&request.output_dir).join(".herbier_ffmetadata.txt");
+        std::fs::write(&meta_path, meta)
+            .map_err(|e| format!("écriture des métadonnées impossible : {e}"))?;
+        cmd.args(["-f", "ffmetadata", "-i"]).arg(&meta_path);
+        metadata_file = Some(meta_path);
+    }
+
+    cmd.arg("-vn");
     if !filters.is_empty() {
         cmd.args(["-af", &filters.join(",")]);
     }
-    // Description libre -> métadonnées internes (comment / ICMT pour le WAV).
-    if let Some(comment) = request.comment.as_deref() {
-        let comment = comment.trim();
-        if !comment.is_empty() {
-            cmd.args(["-metadata", &format!("comment={comment}")]);
+    if metadata_file.is_some() {
+        cmd.args(["-map_metadata", "1"]);
+        if is_wav {
+            cmd.args(["-write_bext", "1", "-rf64", "auto"]);
         }
     }
     cmd.args(["-c:a", &codec, &output_str]);
 
-    let output = cmd
+    let run_result = cmd
         .output()
-        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"))?;
+        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"));
+    if let Some(meta_path) = metadata_file {
+        let _ = std::fs::remove_file(&meta_path);
+    }
+    let output = run_result?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<&str> = stderr.lines().rev().take(6).collect();
         return Err(format!("ffmpeg a échoué : {}", tail.iter().rev().fold(String::new(), |a, l| format!("{a}\n{l}"))));
+    }
+
+    // Balises dédiées UCS pour le WAV : chunk ID3v2.3 en fin de fichier (le
+    // muxer RIFF de ffmpeg n'écrit pas les clés personnalisées).
+    if is_wav {
+        append_id3_chunks(Path::new(&output_str), &ucs_id3_frames(&request.metadata))
+            .map_err(|e| format!("écriture des balises UCS impossible : {e}"))?;
     }
 
     Ok(ExportResult {
@@ -815,7 +1148,7 @@ pub fn run() {
             list_output_devices,
             export_region,
             rename_source,
-            read_source_comment
+            read_source_tags
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de L'Herbier sonore");
