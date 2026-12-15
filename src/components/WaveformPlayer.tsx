@@ -243,11 +243,10 @@ const ZOOM_STEP = 1.25;
 const MAX_V_ZOOM = 16;
 
 /**
- * Tracé façon REAPER : ligne continue reliant les échantillons. Hors zoom
- * profond, contour de l'enveloppe min/max par pixel ; en zoom profond,
- * polyligne posant chaque échantillon. La couleur du trait est celle posée
- * par wavesurfer sur le contexte : couleur onde pour la passe principale,
- * couleur de progression pour la passe clippée sur la partie lue.
+ * Tracé façon REAPER : enveloppe min/max dessinée en aire remplie (vue
+ * ajustée), polyligne reliant chaque échantillon en zoom profond. La couleur
+ * est celle posée par wavesurfer sur le contexte : couleur onde pour la passe
+ * principale, couleur de progression pour la passe clippée sur la partie lue.
  */
 function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasRenderingContext2D) {
   const width = ctx.canvas.width;
@@ -255,17 +254,27 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
   const color = String(ctx.fillStyle);
   ctx.clearRect(0, 0, width, height);
   if (width === 0 || height === 0) return;
+  ctx.fillStyle = color;
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.lineJoin = 'round';
   const band = height / channels.length;
+  // Aire remplie de l'enveloppe : colonnes top/bottom (valeur par pixel ou
+  // par bucket), chemin fermé haut puis bas.
+  const fillEnvelope = (top: Float32Array, bottom: Float32Array, center: number, amp: number) => {
+    ctx.beginPath();
+    ctx.moveTo(0, Math.round(center - top[0] * amp));
+    for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
+    for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
+    ctx.closePath();
+    ctx.fill();
+  };
   for (let ch = 0; ch < channels.length; ch++) {
     const data = channels[ch];
     const n = data.length;
     if (n === 0) continue;
     const center = band * (ch + 0.5);
     const amp = band / 2 - 1;
-    ctx.beginPath();
     if (reapeaksChannels.has(data as Float32Array)) {
       // Crêtes du cache REAPER : paires [max, min] par bucket.
       const m = n >> 1;
@@ -286,23 +295,26 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
             if (lo < bottom[px]) bottom[px] = lo;
           }
         }
-        ctx.moveTo(0, Math.round(center - top[0] * amp));
-        for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
-        for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
+        fillEnvelope(top, bottom, center, amp);
       } else {
-        // Zoom profond : chaque bucket couvre au moins un pixel — contour
-        // continu de l'enveloppe (barres verticales reliées, façon REAPER
-        // à la résolution de son cache).
-        ctx.moveTo(0.5, Math.round(center - data[0] * amp));
-        for (let b = 1; b < m; b++) {
-          ctx.lineTo(Math.round(b * bucketPx) + 0.5, Math.round(center - data[b * 2] * amp));
+        // Zoom profond : chaque bucket couvre au moins un pixel — enveloppe
+        // pleine à la résolution du cache (façon REAPER).
+        const top = new Float32Array(width);
+        const bottom = new Float32Array(width);
+        for (let b = 0; b < m; b++) {
+          const hi = data[b * 2];
+          const lo = data[b * 2 + 1];
+          const px0 = Math.min(width - 1, Math.floor(b * bucketPx));
+          const px1 = Math.min(width, Math.max(px0 + 1, Math.floor((b + 1) * bucketPx)));
+          for (let px = px0; px < px1; px++) {
+            top[px] = hi;
+            bottom[px] = lo;
+          }
         }
-        for (let b = m - 1; b >= 0; b--) {
-          ctx.lineTo(Math.round(b * bucketPx) + 0.5, Math.round(center - data[b * 2 + 1] * amp));
-        }
+        fillEnvelope(top, bottom, center, amp);
       }
     } else if (n >= width) {
-      // Échantillons bruts : enveloppe min/max par pixel, contour net.
+      // Échantillons bruts : enveloppe min/max par pixel, aire pleine.
       const top = new Float32Array(width);
       const bottom = new Float32Array(width);
       for (let px = 0; px < width; px++) {
@@ -318,19 +330,18 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
         top[px] = max;
         bottom[px] = min;
       }
-      ctx.moveTo(0, Math.round(center - top[0] * amp));
-      for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
-      for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
+      fillEnvelope(top, bottom, center, amp);
     } else {
       // Zoom profond : chaque échantillon est posé et relié par une ligne.
+      ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const x = (i / (n - 1 || 1)) * width;
         const y = Math.round(center - data[i] * amp);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
+      ctx.stroke();
     }
-    ctx.stroke();
   }
 }
 
