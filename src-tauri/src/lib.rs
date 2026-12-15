@@ -1,6 +1,21 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+/// Commande externe masquée : sous Windows, un processus console (ffmpeg,
+/// ffprobe…) lancé depuis une application fenêtrée ouvre sinon une invite
+/// cmd éphémère à chaque appel.
+#[cfg(windows)]
+fn new_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn new_command(program: &str) -> std::process::Command {
+    std::process::Command::new(program)
+}
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{Method, Request, Response, StatusCode};
 use percent_encoding::percent_decode_str;
@@ -123,7 +138,7 @@ pub struct ExportResult {
 }
 
 fn run_ffprobe(path: &str) -> Result<serde_json::Value, String> {
-    let output = Command::new("ffprobe")
+    let output = new_command("ffprobe")
         .args([
             "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
             "-select_streams", "a:0", path,
@@ -203,7 +218,7 @@ fn prepare_preview_impl(path: String) -> Result<PreviewResult, String> {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let temp = std::env::temp_dir().join(format!("herbier_preview_{stamp}.wav"));
-    let output = Command::new("ffmpeg")
+    let output = new_command("ffmpeg")
         .args([
             "-y", "-v", "error", "-i", &path, "-vn", "-acodec", "pcm_s16le",
             "-ar", "48000", temp.to_str().ok_or("chemin temporaire invalide")?,
@@ -315,7 +330,7 @@ fn measure_levels_impl(
     start_sec: Option<f64>,
     end_sec: Option<f64>,
 ) -> Result<LevelsResult, String> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = new_command("ffmpeg");
     cmd.args(["-hide_banner", "-nostats"]);
     if let Some(s) = start_sec {
         cmd.arg("-ss").arg(format!("{s}"));
@@ -550,7 +565,7 @@ fn measure_peak_db(src: &str, start: f64, end: f64, high_pass_hz: u32) -> Result
     } else {
         "volumedetect".to_string()
     };
-    let output = Command::new("ffmpeg")
+    let output = new_command("ffmpeg")
         .args([
             "-hide_banner", "-ss", &format!("{start}"), "-t", &format!("{}", end - start),
             "-i", src, "-map", "a", "-af", &af, "-f", "null", "-",
@@ -634,7 +649,7 @@ fn rewrite_source_metadata(path: &Path, ffmeta: &str, is_wav: bool) -> Result<()
     let audio_tmp = path.with_file_name(format!(".herbier_tmp_{name}"));
     std::fs::write(&meta_tmp, ffmeta)
         .map_err(|e| format!("écriture des métadonnées impossible : {e}"))?;
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = new_command("ffmpeg");
     cmd.args(["-y", "-v", "error", "-i"])
         .arg(path)
         .args(["-f", "ffmetadata", "-i"])
@@ -1211,7 +1226,7 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     std::fs::create_dir_all(&request.output_dir)
         .map_err(|e| format!("impossible de créer le dossier de destination : {e}"))?;
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = new_command("ffmpeg");
     cmd.args(["-y", "-v", "info"])
         .arg("-ss")
         .arg(format!("{}", request.start_sec))

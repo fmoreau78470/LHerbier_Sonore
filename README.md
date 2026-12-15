@@ -154,6 +154,11 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.17 — Console ffmpeg masquée, version affichée dans le header (15 décembre 2026)
+
+- **Fenêtre cmd supprimée dans l'exe** (`src-tauri/src/lib.rs`) : chaque appel à `ffmpeg`/`ffprobe` (sondage au chargement d'un fichier, mesures de niveaux, normalisation, exports) ouvrait une invite de commandes éphémère sous Windows. Tous les appels passent désormais par un helper `new_command()` qui pose le drapeau `CREATE_NO_WINDOW` (`0x0800_0000`) via `CommandExt`, comme le faisait déjà `net use` — pas d'effet sur les autres plateformes.
+- **Version affichée dans le header** (`Header.tsx`) : un badge discret « v0.1.17 » à côté du titre, lu au démarrage par l'API Tauri `getVersion()` (source : `tauri.conf.json`, couverte par la permission `core:default`), masqué si la lecture échoue.
+
 ### 0.1.16 — Marqueurs de repérage, aide restructurée (15 décembre 2026)
 
 - **Marqueurs de repérage** (`WaveformPlayer.tsx`) : **M** pose un repère ponctuel à la tête de lecture (lecture ou pause), avec anti-doublon à ±0,15 s ; **Maj+M** ouvre une saisie de libellé inline dans la barre d'outils (position capturée à l'ouverture, l'écoute continue) ; **Alt+Flèches** saute au marqueur précédent/suivant ; **Alt+Suppr** supprime le marqueur sous la tête ; clic sur l'épingle = suppression individuelle ; bouton **« Effacer marqueurs »** près du basculeur Onde/Spectre, visible seulement s'il existe des marqueurs. Le garde clavier accepte désormais Alt pour ces seuls combos (Ctrl/Maj inchangés). Aucune interférence avec la région unique ni le clic : les marqueurs ne passent pas par le plugin Regions, ils sont rendus dans une **couche DOM impérative** au-dessus du conteneur wavesurfer (ligne pointillée ambre + épingle triangulaire dans la bande de timeline, info-bulle survol), repositionnée au défilement, au zoom, au redimensionnement et aux événements `redraw` — sans re-rendu React. **Persistance par fichier** : `herbier.markers` en localStorage, indexé par chemin (entrée supprimée quand le fichier n'a plus de marqueurs).

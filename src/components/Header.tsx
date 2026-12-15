@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
+
 interface HeaderProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
@@ -6,6 +9,13 @@ interface HeaderProps {
 
 export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderProps) {
   const isDark = theme === 'dark';
+  // Version lue de tauri.conf.json (API Tauri) ; vide tant que non chargée.
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    getVersion()
+      .then((v) => setVersion(v))
+      .catch(() => {});
+  }, []);
   return (
     <header
       className="flex items-center justify-between px-5 py-3 border-b"
@@ -26,7 +36,22 @@ export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderP
           <path d="M13 22v2" stroke="var(--accent-strong)" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
         <div>
-          <h1 className="text-base font-semibold leading-tight">L&rsquo;Herbier sonore</h1>
+          <h1 className="text-base font-semibold leading-tight">
+            L&rsquo;Herbier sonore
+            {version && (
+              <span
+                className="ml-2 text-[10px] font-normal tabular-nums px-1.5 py-0.5 rounded"
+                style={{
+                  color: 'var(--text-faint)',
+                  border: '1px solid var(--border)',
+                  verticalAlign: '2px',
+                }}
+                title="Version de l'application"
+              >
+                v{version}
+              </span>
+            )}
+          </h1>
           <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
             Écouter, découper, cataloguer — atelier d&rsquo;écoute non destructif
           </p>
