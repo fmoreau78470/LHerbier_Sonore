@@ -42,9 +42,7 @@ const EXPORT_HPF_POSITIONS = [0, 80, 100, 120];
  * - `herbier.outputFormat`, `herbier.normalizeEnabled`, `herbier.normalization`,
  *   `herbier.targetDb`, `herbier.fadeInMs`, `herbier.fadeOutMs`,
  *   `herbier.highPassFreq` (coupe-bas à l'export, '0' = désactivé),
- *   `herbier.nasUser`, `herbier.nasPassword` (partage d'archive protégé),
- *   `herbier.meterHeight` (hauteur du vu-mètre du rack, px),
- *   `herbier.rackFloating` ('1' = rack en palette flottante).
+ *   `herbier.nasUser`, `herbier.nasPassword` (partage d'archive protégé).
  */
 export default function SettingsModal({
   ucsRoot,
@@ -55,7 +53,7 @@ export default function SettingsModal({
 }: SettingsModalProps) {
   const [askDir, setAskDir] = useState(() => localStorage.getItem('herbier.destination') !== 'ucs');
   // Onglet actif : 'sortie' (destination, format) ou 'audio' (fondus, passe-haut, normalisation).
-  const [tab, setTab] = useState<'sortie' | 'audio' | 'interface'>('sortie');
+  const [tab, setTab] = useState<'sortie' | 'audio'>('sortie');
   const [normalizeEnabled, setNormalizeEnabled] = useState(
     () => localStorage.getItem('herbier.normalizeEnabled') !== '0',
   );
@@ -76,14 +74,6 @@ export default function SettingsModal({
   const [nasUser, setNasUser] = useState(() => localStorage.getItem('herbier.nasUser') ?? '');
   const [nasPassword, setNasPassword] = useState(
     () => localStorage.getItem('herbier.nasPassword') ?? '',
-  );
-  // Réglages « Interface » : hauteur du vu-mètre du rack audio (px, 120 à
-  // 280) et rack en palette flottante. Notifiés par `herbier:settings`.
-  const [meterHeight, setMeterHeight] = useState(
-    () => localStorage.getItem('herbier.meterHeight') ?? '168',
-  );
-  const [rackFloating, setRackFloating] = useState(
-    () => localStorage.getItem('herbier.rackFloating') === '1',
   );
 
   // Mode de normalisation dérivé (Off / dBFS / LUFS) pour le potard NORM.
@@ -138,15 +128,6 @@ export default function SettingsModal({
     window.dispatchEvent(new Event('herbier:settings'));
   };
 
-  // Hauteur du vu-mètre du rack audio, bornée à 120–280 px (pas de 8).
-  const setMeterHeightValue = (v: string) => {
-    const n = Number(v);
-    const s = String(Number.isFinite(n) ? Math.min(280, Math.max(120, Math.round(n / 8) * 8)) : 168);
-    setMeterHeight(s);
-    localStorage.setItem('herbier.meterHeight', s);
-    window.dispatchEvent(new Event('herbier:settings'));
-  };
-
   const pickRoot = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog');
     const dir = await open({ directory: true, title: 'Racine de la bibliothèque UCS' });
@@ -183,7 +164,6 @@ export default function SettingsModal({
             [
               ['sortie', 'Destination & format'],
               ['audio', 'Réglages audio'],
-              ['interface', 'Interface'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -419,56 +399,6 @@ export default function SettingsModal({
               CIBLE : −1 dBFS / −14 LUFS.
             </p>
           </div>
-        </div>
-        </>
-        )}
-
-        {tab === 'interface' && (
-        <>
-        {/* Hauteur des vu-mètres */}
-        <div>
-          <span className="label">Hauteur des vu-mètres</span>
-          <div className="flex items-center gap-3 mt-1">
-            <input
-              type="range"
-              min={120}
-              max={280}
-              step={8}
-              value={meterHeight}
-              onChange={(e) => setMeterHeightValue(e.target.value)}
-              className="flex-1"
-              style={{ accentColor: 'var(--accent-strong)' }}
-            />
-            <span
-              className="text-xs tabular-nums"
-              style={{ color: 'var(--text-soft)', minWidth: '3.5em', textAlign: 'right' }}
-            >
-              {meterHeight} px
-            </span>
-          </div>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-faint)' }}>
-            Hauteur des barres de niveau affichées à droite de la forme d&apos;onde, une par voie.
-          </p>
-        </div>
-
-        {/* Palette flottante */}
-        <div>
-          <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-soft)' }}>
-            <input
-              type="checkbox"
-              checked={rackFloating}
-              onChange={(e) => {
-                setRackFloating(e.target.checked);
-                localStorage.setItem('herbier.rackFloating', e.target.checked ? '1' : '0');
-                window.dispatchEvent(new Event('herbier:settings'));
-              }}
-            />
-            Rack flottant et repliable
-          </label>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-faint)' }}>
-            Détache le rack de la zone d&apos;en-tête : bande horizontale déplaçable par la poignée ⠿,
-            repliable sur sa barre de titre (▸ / ▾), position mémorisée.
-          </p>
         </div>
         </>
         )}

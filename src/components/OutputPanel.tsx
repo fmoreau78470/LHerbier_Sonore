@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 import Knob from './Knob';
@@ -38,11 +38,9 @@ interface OutputPanelProps {
   /** Périphérique de sortie sélectionné ('' = périphérique système). */
   outputDeviceId: string;
   onOutputDeviceChange: (deviceId: string) => void;
-  /** Erreur du routage de sortie (setSinkId), affichée sous le bandeau. */
+  /** Erreur du routage de sortie (setSinkId), affichée dans la bande. */
   sinkError?: string | null;
-  /** Rack en palette flottante déplaçable et repliable. */
-  floating: boolean;
-  /** Niveaux mesurés du fichier, affichés en pied de rack. */
+  /** Niveaux mesurés du fichier, affichés dans le panneau déplié. */
   peakDbfs: number | null;
   lufsI: number | null;
 }
@@ -459,7 +457,6 @@ export default function OutputPanel({
   outputDeviceId,
   onOutputDeviceChange,
   sinkError,
-  floating,
   peakDbfs,
   lufsI,
 }: OutputPanelProps) {
@@ -538,45 +535,8 @@ export default function OutputPanel({
     ? selected.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || selected.name
     : 'Haut-parleur';
 
-  // Palette flottante : repli et position mémorisés.
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('herbier.rackCollapsed') === '1');
   // Rack encastré : déplié tant que la souris le survole.
   const [hovered, setHovered] = useState(false);
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    try {
-      const p = JSON.parse(localStorage.getItem('herbier.rackPos') ?? 'null');
-      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return p;
-    } catch {
-      // Position absente ou corrompue : défaut ci-dessous.
-    }
-    return { x: Math.max(8, window.innerWidth - 720), y: 60 };
-  });
-  const dragRef = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
-
-  const onGripDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragRef.current = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y };
-  };
-  const onGripMove = (e: ReactPointerEvent<HTMLSpanElement>) => {
-    const d = dragRef.current;
-    if (!d) return;
-    setPos({
-      x: Math.min(Math.max(0, d.x + e.clientX - d.px), Math.max(0, window.innerWidth - 80)),
-      y: Math.min(Math.max(0, d.y + e.clientY - d.py), Math.max(0, window.innerHeight - 40)),
-    });
-  };
-  const onGripUp = () => {
-    dragRef.current = null;
-    setPos((p) => {
-      localStorage.setItem('herbier.rackPos', JSON.stringify(p));
-      return p;
-    });
-  };
-  const toggleCollapsed = () =>
-    setCollapsed((c) => {
-      localStorage.setItem('herbier.rackCollapsed', c ? '0' : '1');
-      return !c;
-    });
 
   useEffect(() => {
     if (!open) return;
@@ -726,59 +686,6 @@ export default function OutputPanel({
       })}
     </div>
   ) : null;
-
-  // Palette flottante : bande horizontale fixée à l'écran, déplaçable par la
-  // poignée, repliable sur sa seule barre de titre.
-  if (floating) {
-    return (
-      <div
-        style={{
-          position: 'fixed',
-          left: pos.x,
-          top: pos.y,
-          zIndex: 80,
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          background: 'var(--bg)',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.4)',
-        }}
-      >
-        <div
-          className="flex items-center gap-2 px-1 py-1"
-          style={{ background: 'var(--bg-elev)', borderBottom: '1px solid var(--border)', borderRadius: '6px 6px 0 0' }}
-        >
-          <span
-            onPointerDown={onGripDown}
-            onPointerMove={onGripMove}
-            onPointerUp={onGripUp}
-            title="Déplacer le rack"
-            style={{ cursor: 'grab', padding: '4px 7px', color: 'var(--text-faint)', userSelect: 'none', touchAction: 'none' }}
-          >
-            ⠿
-          </span>
-          <div ref={wrapRef} style={{ position: 'relative', display: 'flex' }}>
-            {deviceButton}
-            {deviceMenu}
-          </div>
-          {sinkErrorBlock}
-          <button
-            onClick={toggleCollapsed}
-            title={collapsed ? 'Déplier le rack' : 'Replier le rack'}
-            style={{ marginLeft: 'auto', padding: '4px 8px', background: 'transparent', border: 'none', color: 'var(--text-faint)', cursor: 'pointer', fontSize: 11 }}
-          >
-            {collapsed ? '▸' : '▾'}
-          </button>
-        </div>
-        {!collapsed && (
-          <div className="flex items-center gap-3 px-3 py-2">
-            {knobRow}
-            {divider}
-            {levelsBlock}
-          </div>
-        )}
-      </div>
-    );
-  }
 
   // Rack encastré au-dessus de la zone catalogue : une bande repliée compacte
   // (réglages courants en clair), dépliée en panneau au survol — le panneau

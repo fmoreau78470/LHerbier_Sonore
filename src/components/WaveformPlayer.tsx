@@ -619,19 +619,6 @@ export default function WaveformPlayer({
   const outputDeviceIdRef = useRef(outputDeviceId);
   const [sinkError, setSinkError] = useState<string | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
-  // Réglages « Interface » du rack audio : hauteur du vu-mètre et mode
-  // palette flottante. Resynchronisés quand les Paramètres changent.
-  const clampMeterHeight = (v: number) => (Number.isFinite(v) && v >= 120 && v <= 280 ? Math.round(v) : 168);
-  const [meterHeight, setMeterHeight] = useState(() => clampMeterHeight(Number(localStorage.getItem('herbier.meterHeight'))));
-  const [rackFloating, setRackFloating] = useState(() => localStorage.getItem('herbier.rackFloating') === '1');
-  useEffect(() => {
-    const sync = () => {
-      setMeterHeight(clampMeterHeight(Number(localStorage.getItem('herbier.meterHeight'))));
-      setRackFloating(localStorage.getItem('herbier.rackFloating') === '1');
-    };
-    window.addEventListener('herbier:settings', sync);
-    return () => window.removeEventListener('herbier:settings', sync);
-  }, []);
   // Libellés des voies au-dessus des barres : G / D en stéréo, numéros au-delà.
   const channelLabels =
     analysers.length === 2 ? ['G', 'D'] : analysers.length > 2 ? analysers.map((_, i) => String(i + 1)) : [];
@@ -1741,7 +1728,6 @@ export default function WaveformPlayer({
             outputDeviceId={outputDeviceId}
             onOutputDeviceChange={setOutputDeviceId}
             sinkError={sinkError}
-            floating={rackFloating}
             peakDbfs={levels?.peakDbfs ?? null}
             lufsI={levels?.lufsI ?? null}
           />,
@@ -1851,7 +1837,6 @@ export default function WaveformPlayer({
               <LedMeter
                 analysers={analysers}
                 theme={theme}
-                height={meterHeight}
                 labels={channelLabels}
               />
             </div>
