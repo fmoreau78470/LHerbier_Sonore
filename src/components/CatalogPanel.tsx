@@ -169,7 +169,12 @@ export default function CatalogPanel({
     void invoke<Record<string, string>>('read_source_tags', { path: exportPath })
       .then((tags) => {
         if (prefilledPathRef.current !== exportPath) return;
-        const tag = (key: string) => tags[key]?.trim() ?? '';
+        // `...` = champ Origine et matériel volontairement laissé vide à
+        // l'écriture : traité comme vide pour ne pas pré-remplir ni mémoriser.
+        const tag = (key: string) => {
+          const v = tags[key]?.trim() ?? '';
+          return v === '...' ? '' : v;
+        };
         setFreeDescription(tag('comment'));
         setPlace(tag('UCS_Location'));
         setRecorder(tag('UCS_Recorder'));
@@ -591,28 +596,28 @@ export default function CatalogPanel({
           <AutocompleteInput
             storageKey="place"
             label="Lieu"
-            placeholder="Sologne"
+            placeholder="..."
             value={place}
             onChange={setPlace}
           />
           <AutocompleteInput
             storageKey="recorder"
             label="Enregistreur"
-            placeholder="Zoom F6"
+            placeholder="..."
             value={recorder}
             onChange={setRecorder}
           />
           <AutocompleteInput
             storageKey="mic"
             label="Microphone"
-            placeholder="Sennheiser MKH 8040"
+            placeholder="..."
             value={microphone}
             onChange={setMicrophone}
           />
           <AutocompleteInput
             storageKey="perspective"
             label="Perspective"
-            placeholder="Proche"
+            placeholder="..."
             value={perspective}
             onChange={setPerspective}
             suggestions={['Proche', 'Moyenne', 'Lointaine']}

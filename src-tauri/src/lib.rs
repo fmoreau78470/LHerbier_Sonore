@@ -843,18 +843,15 @@ fn build_ffmetadata(metadata: &SourceMetadata, is_wav: bool) -> Option<String> {
     if !keywords.is_empty() {
         add("UCS_Keywords", &keywords.join(", "));
     }
-    if let Some(v) = clean_field(&metadata.place) {
-        add("UCS_Location", v);
-    }
-    if let Some(v) = clean_field(&metadata.recorder) {
-        add("UCS_Recorder", v);
-    }
-    if let Some(v) = clean_field(&metadata.microphone) {
-        add("UCS_Microphone", v);
-    }
-    if let Some(v) = clean_field(&metadata.perspective) {
-        add("UCS_MicPerspective", v);
-    }
+    // Champs « Origine et matériel » : `...` quand non renseignés, pour que
+    // la balise reste visible (colonne vide repérable dans Soundminer/Reaper).
+    add("UCS_Location", clean_field(&metadata.place).unwrap_or("..."));
+    add("UCS_Recorder", clean_field(&metadata.recorder).unwrap_or("..."));
+    add("UCS_Microphone", clean_field(&metadata.microphone).unwrap_or("..."));
+    add(
+        "UCS_MicPerspective",
+        clean_field(&metadata.perspective).unwrap_or("..."),
+    );
     if is_wav {
         // Chunk BWF : origine (CreatorID ou nom de l'application) et référence
         // d'origine (CatID + SourceID, tronquée à 32 caractères par la norme).
@@ -871,7 +868,9 @@ fn build_ffmetadata(metadata: &SourceMetadata, is_wav: bool) -> Option<String> {
     Some(meta)
 }
 
-/// Paires TXXX (description, valeur) des champs structurés UCS.
+/// Paires TXXX (description, valeur) des champs structurés UCS. Les champs
+/// « Origine et matériel » non renseignés sont écrits `...` (balise visible,
+/// traitée comme vide à la relecture).
 fn ucs_id3_frames(metadata: &SourceMetadata) -> Vec<(&'static str, String)> {
     let keywords: Option<String> = metadata.keywords.as_ref().and_then(|list| {
         let joined: Vec<&str> =
@@ -882,10 +881,13 @@ fn ucs_id3_frames(metadata: &SourceMetadata) -> Vec<(&'static str, String)> {
         ("UCS_CatID", clean_field(&metadata.cat_id)),
         ("UCS_Category", clean_field(&metadata.category)),
         ("UCS_SubCategory", clean_field(&metadata.subcategory)),
-        ("UCS_Location", clean_field(&metadata.place)),
-        ("UCS_Recorder", clean_field(&metadata.recorder)),
-        ("UCS_Microphone", clean_field(&metadata.microphone)),
-        ("UCS_MicPerspective", clean_field(&metadata.perspective)),
+        ("UCS_Location", Some(clean_field(&metadata.place).unwrap_or("..."))),
+        ("UCS_Recorder", Some(clean_field(&metadata.recorder).unwrap_or("..."))),
+        ("UCS_Microphone", Some(clean_field(&metadata.microphone).unwrap_or("..."))),
+        (
+            "UCS_MicPerspective",
+            Some(clean_field(&metadata.perspective).unwrap_or("...")),
+        ),
         ("UCS_Keywords", keywords.as_deref()),
     ];
     pairs
