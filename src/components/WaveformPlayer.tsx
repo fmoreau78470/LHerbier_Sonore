@@ -245,13 +245,10 @@ const MAX_V_ZOOM = 16;
 /**
  * Densité d'échantillons par pixel en dessous de laquelle l'aire remplie
  * cède la place à la courbe reliant les échantillons (zoom profond).
- * Réglable en direct depuis l'interface (saisie persistée) :
- * fillSamplesPerPx porte la valeur courante, DEFAULT le point de départ.
- * 0,5 = l'aire remplie persiste jusqu'à deux pixels par échantillon ;
- * 1 = bascule dès qu'il y a moins d'un échantillon par pixel.
+ * 50 = l'aire remplie persiste à tous les niveaux de zoom usuels ; la courbe
+ * ne prend le relais que très près des échantillons individuels.
  */
-const FILL_SAMPLES_PER_PX_DEFAULT = 0.5;
-let fillSamplesPerPx = FILL_SAMPLES_PER_PX_DEFAULT;
+const FILL_SAMPLES_PER_PX = 50;
 
 /**
  * Tracé façon REAPER : enveloppe min/max dessinée en aire remplie (vue
@@ -340,7 +337,7 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
         }
         fillEnvelope(top, bottom, center, amp);
       }
-    } else if (n >= width * fillSamplesPerPx) {
+    } else if (n >= width * FILL_SAMPLES_PER_PX) {
       // Échantillons bruts, assez denses : enveloppe min/max par pixel,
       // aire pleine.
       const top = new Float32Array(width);
@@ -520,13 +517,6 @@ export default function WaveformPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
   const [vZoom, setVZoom] = useState(1);
-  // Densité d'affichage en temps réel : échantillons par pixel écran. Repère
-  // pour régler le seuil de bascule aire remplie / courbe.
-  const [samplesPerPx, setSamplesPerPx] = useState<number | null>(null);
-  // Seuil de bascule, saisissable pour essais (persisté entre les sessions).
-  const [fillSpp, setFillSpp] = useState<string>(
-    () => localStorage.getItem('herbier.fillSpp') ?? String(FILL_SAMPLES_PER_PX_DEFAULT),
-  );
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
@@ -545,9 +535,6 @@ export default function WaveformPlayer({
   const splitterRef = useRef<ChannelSplitterNode | null>(null);
   const ctxStateOffRef = useRef<(() => void) | null>(null);
   const peaksRef = useRef<Float32Array[]>([]);
-  // Nombre d'échantillons PCM réellement tracés (décodage réel ou PCM de
-  // fond) : sert à la mesure d'échantillons par pixel.
-  const pcmSamplesRef = useRef<number | null>(null);
   const appliedGainRef = useRef(1);
 
   const [loopOn, setLoopOn] = useState(loopRegion);
@@ -827,8 +814,6 @@ export default function WaveformPlayer({
             // Source introuvable au stat : pas de cache, l'affichage reste bon.
           }
           setBusyLabel(null);
-          // Ici, wavesurfer a décodé le fichier lui-même : data est le PCM.
-          pcmSamplesRef.current = data.length;
         }
         // Décodage du PCM réel en tâche de fond quand l'affichage vient du
         // cache de pics : à fort zoom, le tracé passe des crêtes du cache
@@ -854,7 +839,6 @@ export default function WaveformPlayer({
                 chans.push(new Float32Array(pcm.getChannelData(c)));
               }
               peaksRef.current = chans;
-              pcmSamplesRef.current = pcm.length;
               // wavesurfer garde son propre buffer décodé (les crêtes du
               // cache) : zoom, redimensionnement et redessins internes
               // repartent de lui. On le remplace par le PCM pour que tous
@@ -868,7 +852,6 @@ export default function WaveformPlayer({
               } as unknown as AudioBuffer;
               appliedGainRef.current = 0;
               renderScaled();
-              updateSamplesPerPx();
             } catch {
               // Décodage impossible : le tracé reste sur les crêtes du cache.
             }
@@ -952,7 +935,6 @@ export default function WaveformPlayer({
     splitterRef.current = null;
     setAnalysers([]);
     peaksRef.current = [];
-    pcmSamplesRef.current = null;
     appliedGainRef.current = 1;
     setBusyLabel(null);
     if (nodesRef.current) {
@@ -1033,35 +1015,6 @@ export default function WaveformPlayer({
   }, [outputDeviceId]);
 
   /**
-   * Mesure en temps réel de la densité d'affichage : échantillons PCM tracés
-   * par pixel écran (largeur défilante en pixels périphérique). Repère pour
-   * régler FILL_SAMPLES_PER_PX ; null tant que le PCM n'est pas connu.
-   */
-  const updateSamplesPerPx = useCallback(() => {
-    const ws = wsRef.current;
-    const scroll = ws && getScrollContainer(ws);
-    const samples = pcmSamplesRef.current;
-    if (!ws || !scroll) return;
-    const totalPx = scroll.scrollWidth * (window.devicePixelRatio || 1);
-    setSamplesPerPx(totalPx > 0 && samples ? samples / totalPx : null);
-  }, []);
-
-  useEffect(() => {
-    if (!ready) {
-      setSamplesPerPx(null);
-      return;
-    }
-    updateSamplesPerPx();
-    const ws = wsRef.current;
-    const unZoom = ws?.on('zoom', updateSamplesPerPx);
-    window.addEventListener('resize', updateSamplesPerPx);
-    return () => {
-      unZoom?.();
-      window.removeEventListener('resize', updateSamplesPerPx);
-    };
-  }, [ready, updateSamplesPerPx]);
-
-  /**
    * Redessine la forme d'onde avec le gain d'écoute et le zoom vertical
    * appliqués aux crêtes extraites au chargement (écrêtage affiché à ±1).
    * La position de défilement est préservée.
@@ -1106,22 +1059,6 @@ export default function WaveformPlayer({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorDb, vZoom, ready]);
-
-  // Application du seuil saisissable : variable du module + persistance,
-  // puis redessin avec le nouveau seuil (la valeur saisie est ignorée si
-  // elle n'est pas un nombre positif).
-  useEffect(() => {
-    const v = Number(fillSpp.replace(',', '.'));
-    if (Number.isFinite(v) && v > 0 && v <= 100) {
-      fillSamplesPerPx = v;
-      localStorage.setItem('herbier.fillSpp', String(v));
-    }
-    if (!ready) return;
-    appliedGainRef.current = 0;
-    const timer = window.setTimeout(renderScaled, 60);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fillSpp, ready]);
 
   /**
    * Zoom horizontal d'un facteur donné, ancré au pointeur de lecture : la tête
@@ -1356,32 +1293,11 @@ export default function WaveformPlayer({
             </div>
           )}
         </div>
-        <p className="text-xs flex items-baseline gap-3" style={{ color: 'var(--text-faint)' }}>
-          <span>
-            Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
-            la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
-            zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
-            Alt + clic : réinitialiser les zooms.
-          </span>
-          <label
-            className="shrink-0 flex items-baseline gap-1 ml-auto"
-            title="Seuil de bascule aire remplie / courbe, en échantillons par pixel (persisté)"
-            style={{ color: 'var(--text-soft)' }}
-          >
-            Seuil
-            <input
-              className="input tabular-nums"
-              inputMode="decimal"
-              value={fillSpp}
-              onChange={(e) => setFillSpp(e.target.value)}
-              style={{ width: 64, padding: '1px 6px', fontSize: 12 }}
-            />
-            <span className="tabular-nums" style={{ color: 'var(--text-faint)' }}>
-              {samplesPerPx != null
-                ? `· actuel ${samplesPerPx >= 10 ? samplesPerPx.toFixed(1) : samplesPerPx.toFixed(2)} éch./px`
-                : ''}
-            </span>
-          </label>
+        <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
+          Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
+          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
+          zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
+          Alt + clic : réinitialiser les zooms.
         </p>
       </div>
       <div
