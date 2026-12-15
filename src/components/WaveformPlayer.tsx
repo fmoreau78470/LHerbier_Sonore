@@ -260,16 +260,30 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
   ctx.lineJoin = 'round';
   const band = height / channels.length;
   // Aire remplie de l'enveloppe : colonnes top/bottom (valeur par pixel ou
-  // par bucket), chemin fermé haut puis bas.
+  // par bucket), chemin fermé haut puis bas. Amplitude visuelle minimale d'un
+  // pixel : un signal faible reste visible (fin trait autour de l'axe) sans
+  // contour tracé, qui doublerait l'enveloppe d'un liseré.
   const fillEnvelope = (top: Float32Array, bottom: Float32Array, center: number, amp: number) => {
+    const minSpan = 1 / amp;
+    const hi = new Float32Array(width);
+    const lo = new Float32Array(width);
+    for (let px = 0; px < width; px++) {
+      const t = top[px];
+      const b = bottom[px];
+      if (t !== 0 || b !== 0) {
+        // Signal présent : au moins un pixel de haut, centré sur l'enveloppe.
+        const mid = (t + b) / 2;
+        const half = Math.max((t - b) / 2, minSpan / 2);
+        hi[px] = mid + half;
+        lo[px] = mid - half;
+      }
+    }
     ctx.beginPath();
-    ctx.moveTo(0, Math.round(center - top[0] * amp));
-    for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
-    for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
+    ctx.moveTo(0, Math.round(center - hi[0] * amp));
+    for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - hi[px] * amp));
+    for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - lo[px] * amp));
     ctx.closePath();
-    // Contour 1 px en plus du remplissage : sans lui, un passage dont
-    // l'amplitude tient en moins d'un pixel (signal faible) est invisible.
-    ctx.stroke();
+    ctx.fill();
   };
   for (let ch = 0; ch < channels.length; ch++) {
     const data = channels[ch];
