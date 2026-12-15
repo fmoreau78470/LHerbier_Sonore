@@ -29,6 +29,17 @@ export interface AudioLevels {
 
 export type Normalization = 'none' | 'peak' | 'lufs';
 
+/**
+ * Format de sortie de l'export :
+ * - `source` : même conteneur et même codec PCM/lossless que la source ;
+ * - `wav32f` / `wav24` / `wav16` : WAV PCM (32 bits flottant / 24 / 16 bits) ;
+ * - `flac24` : FLAC 24 bits.
+ */
+export type OutputFormat = 'source' | 'wav32f' | 'wav24' | 'wav16' | 'flac24';
+
+/** Mode de destination de l'export. */
+export type ExportDestination = 'pick' | 'ucs';
+
 export interface ExportRegionRequest {
   srcPath: string;
   startSec: number;
@@ -39,6 +50,10 @@ export interface ExportRegionRequest {
   targetDb: number;
   outputDir: string;
   outputFileName: string;
+  /** Format de sortie (voir OutputFormat) ; absent = WAV 24 bits. */
+  format?: OutputFormat;
+  /** Description libre écrite dans les métadonnées (comment BWF/RIFF). */
+  comment?: string;
 }
 
 export interface ExportResult {

@@ -1,9 +1,10 @@
 interface HeaderProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  onOpenSettings: () => void;
 }
 
-export default function Header({ theme, onToggleTheme }: HeaderProps) {
+export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderProps) {
   return (
     <header
       className="flex items-center justify-between px-5 py-3 border-b"
@@ -30,13 +31,22 @@ export default function Header({ theme, onToggleTheme }: HeaderProps) {
           </p>
         </div>
       </div>
-      <button
-        className="btn"
-        onClick={onToggleTheme}
-        title={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
-      >
-        {theme === 'dark' ? 'Clair' : 'Sombre'}
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          className="btn"
+          onClick={onOpenSettings}
+          title="Paramètres : racine de la bibliothèque UCS, format de sortie par défaut"
+        >
+          Paramètres
+        </button>
+        <button
+          className="btn"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
+        >
+          {theme === 'dark' ? 'Clair' : 'Sombre'}
+        </button>
+      </div>
     </header>
   );
 }

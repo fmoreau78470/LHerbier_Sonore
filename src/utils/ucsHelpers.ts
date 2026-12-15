@@ -14,6 +14,9 @@ export function normalizeForSearch(value: string): string {
  * Recherche tolérante aux accents et à la casse dans la base UCS.
  * Tous les termes saisis doivent correspondre (ET logique), dans le CatID,
  * la catégorie, la sous-catégorie, le libellé ou les synonymes.
+ * Priorisation : correspondance exacte ou préfixe sur le CatID, puis début
+ * du libellé français (ou d'un de ses mots), puis simple inclusion ou
+ * synonyme ; à priorité égale, tri alphabétique du libellé.
  */
 export function searchCategories(
   categories: UcsCategory[],
@@ -24,22 +27,33 @@ export function searchCategories(
   if (terms.length === 0) {
     return categories.slice(0, limit);
   }
-  const results = categories.filter((cat) => {
-    const haystack = normalizeForSearch(
-      [cat.catId, cat.category, cat.subcategory, cat.labelFr, ...cat.synonyms].join(' '),
-    );
-    return terms.every((term) => haystack.includes(term));
-  });
-  // Tri : correspondance sur le CatID d'abord, puis ordre alphabétique du libellé.
-  results.sort((a, b) => {
-    const aId = normalizeForSearch(a.catId);
-    const bId = normalizeForSearch(b.catId);
-    const aIdHit = terms.some((t) => aId.includes(t)) ? 0 : 1;
-    const bIdHit = terms.some((t) => bId.includes(t)) ? 0 : 1;
-    if (aIdHit !== bIdHit) return aIdHit - bIdHit;
-    return a.labelFr.localeCompare(b.labelFr, 'fr');
-  });
-  return results.slice(0, limit);
+  const scored: { cat: UcsCategory; score: number }[] = [];
+  for (const cat of categories) {
+    const id = normalizeForSearch(cat.catId);
+    const label = normalizeForSearch(cat.labelFr);
+    const rest = normalizeForSearch([cat.category, cat.subcategory, ...cat.synonyms].join(' '));
+    let score = 0;
+    let matches = true;
+    for (const term of terms) {
+      let s: number;
+      if (id === term || id.startsWith(term)) {
+        s = 0; // exact ou préfixe sur le CatID
+      } else if (label.startsWith(term) || ` ${label} `.includes(` ${term} `)) {
+        s = 1; // début du libellé français (ou d'un de ses mots)
+      } else if (id.includes(term) || label.includes(term) || rest.includes(term)) {
+        s = 2; // inclusion, y compris synonymes
+      } else {
+        matches = false;
+        break;
+      }
+      score = Math.max(score, s);
+    }
+    if (matches) scored.push({ cat, score });
+  }
+  scored.sort(
+    (a, b) => a.score - b.score || a.cat.labelFr.localeCompare(b.cat.labelFr, 'fr'),
+  );
+  return scored.slice(0, limit).map((s) => s.cat);
 }
 
 /**
@@ -78,20 +92,23 @@ export function mergeKeywords(a: string[], b: string[], max?: number): string[] 
 }
 
 /**
- * Nettoie un segment destiné au nom de fichier : caractères interdits
- * remplacés, espaces et tirets multiples compactés, accents supprimés
- * en option (case « Supprimer les accents » du panneau de catalogage).
+ * Nettoie un segment destiné au nom de fichier : séparateurs problématiques
+ * remplacés par des espaces, symboles spéciaux supprimés (seuls restent
+ * lettres, chiffres, espaces et tirets ; les apostrophes d'élision sont
+ * soudées), espaces et tirets multiples compactés, accents supprimés en
+ * option (case « Supprimer les accents » du panneau de catalogage).
  */
 export function sanitizeFileNamePart(value: string, stripAccents = false): string {
   let out = value.trim();
   if (stripAccents) out = removeAccents(out);
   return out
-    .replace(/[<>:"/\\|?*]/g, '-')
+    .replace(/[<>:"/\\|?*,;+_]+/g, ' ')
+    .replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N} -]/gu, '')
     .replace(/[\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/-{2,}/g, '-')
-    .replace(/^[-.]+|[-.]+$/g, '')
-    .trim();
+    .replace(/^[-\s]+|[-\s]+$/g, '');
 }
 
 /**
@@ -120,7 +137,8 @@ export function buildUcsFileName(parts: {
   extension?: string;
 }): string {
   const segments = [
-    sanitizeFileNamePart(parts.catId ?? '').toUpperCase(),
+    // CatID conservé tel quel (format UCS officiel : AMBSubn, pas AMBSUBN).
+    sanitizeFileNamePart(parts.catId ?? ''),
     sanitizeFileNamePart(parts.fxName ?? ''),
     sanitizeFileNamePart(parts.creatorId ?? '').toUpperCase(),
     sanitizeFileNamePart(parts.sourceId ?? ''),

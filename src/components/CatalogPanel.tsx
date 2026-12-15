@@ -1,11 +1,18 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import ucsData from '../data/ucs_sample_fr.json';
-import type { ExportRegionRequest, Normalization, UcsCategory } from '../types';
+import ucsData from '../data/ucs_fr.json';
+import type {
+  ExportDestination,
+  ExportRegionRequest,
+  Normalization,
+  OutputFormat,
+  UcsCategory,
+} from '../types';
 import {
   addKeyword,
   buildFxName,
   buildUcsFileName,
+  sanitizeFileNamePart,
   searchCategories,
 } from '../utils/ucsHelpers';
 import type { RegionSelection } from './WaveformPlayer';
@@ -13,12 +20,42 @@ import type { RegionSelection } from './WaveformPlayer';
 const CATEGORIES = ucsData as UcsCategory[];
 const MAX_KEYWORDS = 5;
 
-interface CatalogPanelProps {
-  audioPath: string | null;
-  region: RegionSelection | null;
+/** Extension attendue pour un format de sortie donné. */
+function formatExtension(format: OutputFormat, sourcePath: string | null): string {
+  if (format === 'flac24') return 'flac';
+  if (format === 'source') {
+    const ext = sourcePath?.split('.').pop()?.toLowerCase() ?? '';
+    if (['wav', 'aiff', 'aif', 'flac', 'caf', 'w64'].includes(ext)) return ext;
+    return 'wav';
+  }
+  return 'wav';
 }
 
-export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
+interface CatalogPanelProps {
+  /** Chemin utilisé pour l'export : la source originale (jamais le WAV temporaire AIFF). */
+  exportPath: string | null;
+  /** Durée totale de la source (export du fichier entier si aucune région). */
+  durationSec: number | null;
+  region: RegionSelection | null;
+  /** Format de sortie choisi dans Paramètres (sert à l'extension du nom final). */
+  outputFormat: OutputFormat;
+  /** Racine de la bibliothèque (destination « Arborescence UCS »), réglée dans Paramètres. */
+  ucsRoot: string;
+  /** Marque la source comme « traitée » dans la liste de gauche. */
+  onProcessed: (sourcePath: string) => void;
+  /** La source a été renommée sur place (déjà conforme UCS) : recharger le fichier. */
+  onRenamed?: (newPath: string) => void;
+}
+
+export default function CatalogPanel({
+  exportPath,
+  durationSec,
+  region,
+  outputFormat,
+  ucsRoot,
+  onProcessed,
+  onRenamed,
+}: CatalogPanelProps) {
   const [catQuery, setCatQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedCat, setSelectedCat] = useState<UcsCategory | null>(null);
@@ -30,10 +67,6 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
   const [sourceId, setSourceId] = useState(() => localStorage.getItem('herbier.sourceId') ?? '');
   const [freeDescription, setFreeDescription] = useState('');
   const [stripAccents, setStripAccents] = useState(true);
-  const [fadeInMs, setFadeInMs] = useState(5);
-  const [fadeOutMs, setFadeOutMs] = useState(5);
-  const [normalization, setNormalization] = useState<Normalization>('peak');
-  const [targetDb, setTargetDb] = useState(-1);
   const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [activeSuggestion, setActiveSuggestion] = useState(0);
@@ -45,21 +78,86 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
     () => buildFxName(fxDescription, keywords, stripAccents),
     [fxDescription, keywords, stripAccents],
   );
+  /** Pas encore de catégorie ni de description : aperçu d'exemple, style atténué. */
+  const isSamplePreview = !selectedCat && fxName === '';
+  const outputExtension = formatExtension(outputFormat, exportPath);
   const previewName = useMemo(
     () =>
-      buildUcsFileName({
-        catId: selectedCat?.catId ?? '',
-        fxName,
-        creatorId,
-        sourceId,
-      }),
-    [selectedCat, fxName, creatorId, sourceId],
+      isSamplePreview
+        ? buildUcsFileName({ catId: 'UNCAT', fxName: 'Extrait', creatorId, sourceId, extension: outputExtension })
+        : buildUcsFileName({
+            catId: selectedCat?.catId ?? '',
+            fxName,
+            creatorId,
+            sourceId,
+            extension: outputExtension,
+          }),
+    [isSamplePreview, selectedCat, fxName, creatorId, sourceId, outputExtension],
   );
 
   const persistIds = (creator: string, source: string) => {
     localStorage.setItem('herbier.creatorId', creator);
     localStorage.setItem('herbier.sourceId', source);
   };
+
+  /**
+   * Pré-remplissage depuis une source déjà conforme UCS : si le nom de la
+   * source est `CatID_FXName_CreatorID[_SourceID].ext` et que le CatID existe
+   * dans la base, la catégorie, la description, les identifiants (et les mots
+   * clés, remis à zéro) sont repris du fichier. Sinon le formulaire reste tel quel.
+   */
+  const prefilledPathRef = useRef<string | null>(null);
+  /** La source courante est déjà conforme UCS : l'export renomme sur place. */
+  const [isUcsSource, setIsUcsSource] = useState(false);
+  useEffect(() => {
+    if (!exportPath || prefilledPathRef.current === exportPath) return;
+    prefilledPathRef.current = exportPath;
+    setIsUcsSource(false);
+    const base = exportPath.split(/[\\/]/).pop() ?? '';
+    const stem = base.replace(/\.[^.]+$/, '');
+    const parts = stem.split('_');
+    if (parts.length < 2) return;
+    // Le bloc CatID peut porter un suffixe -UserCategory : on teste le bloc
+    // entier puis sa préfixe avant le tiret.
+    const catBlock = parts[0];
+    const candidates = [catBlock, catBlock.split('-')[0]];
+    const found =
+      CATEGORIES.find((c) => candidates.includes(c.catId)) ??
+      CATEGORIES.find((c) =>
+        candidates.some((t) => t.toLowerCase() === c.catId.toLowerCase()),
+      );
+    if (!found) return;
+    const tail = parts.slice(1);
+    let fxWords = tail;
+    let creator = '';
+    let source = '';
+    if (tail.length >= 3) {
+      source = tail[tail.length - 1];
+      creator = tail[tail.length - 2];
+      fxWords = tail.slice(0, -2);
+    } else if (tail.length === 2) {
+      creator = tail[1];
+      fxWords = tail.slice(0, 1);
+    }
+    const cleanId = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    setIsUcsSource(true);
+    setSelectedCat(found);
+    setCatQuery('');
+    setFxDescription(fxWords.join(' '));
+    setKeywords([]);
+    setKeywordDraft('');
+    setKeywordNotice(null);
+    if (creator) {
+      const v = cleanId(creator);
+      setCreatorId(v);
+      localStorage.setItem('herbier.creatorId', v);
+    }
+    if (source) {
+      const v = cleanId(source);
+      setSourceId(v);
+      localStorage.setItem('herbier.sourceId', v);
+    }
+  }, [exportPath]);
 
   const commitKeyword = () => {
     const result = addKeyword(keywords, keywordDraft, MAX_KEYWORDS);
@@ -75,7 +173,7 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
   };
 
   const onKeywordKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
       e.preventDefault();
       commitKeyword();
     } else if (e.key === 'Backspace' && keywordDraft === '' && keywords.length > 0) {
@@ -85,34 +183,103 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
   };
 
   const exportRegion = async () => {
-    if (!audioPath || !region || region.end - region.start < 0.05) {
-      setExportStatus({ kind: 'err', text: 'Sélectionnez d’abord une région sur la forme d’onde.' });
+    if (!exportPath) {
+      setExportStatus({ kind: 'err', text: 'Chargez d’abord un fichier audio.' });
+      return;
+    }
+    const hasRegion = region !== null && region.end - region.start >= 0.05;
+    if (!hasRegion && (durationSec === null || durationSec <= 0)) {
+      setExportStatus({ kind: 'err', text: 'Durée du fichier inconnue : rechargez-le.' });
       return;
     }
     if (!selectedCat) {
       setExportStatus({ kind: 'err', text: 'Choisissez une catégorie UCS (CatID).' });
       return;
     }
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const dir = await open({ directory: true, title: 'Dossier d’export des extraits' });
-    if (typeof dir !== 'string') return;
+    // Source déjà conforme UCS : simple renommage sur place (compléter ou
+    // corriger le catalogage), sans réencodage — ni format, ni normalisation.
+    if (isUcsSource && exportPath) {
+      setExporting(true);
+      setExportStatus(null);
+      try {
+        const ext = formatExtension('source', exportPath);
+        const newName = buildUcsFileName({
+          catId: selectedCat.catId,
+          fxName,
+          creatorId,
+          sourceId,
+          extension: ext,
+        });
+        const newPath = await invoke<string>('rename_source', {
+          srcPath: exportPath,
+          newName,
+        });
+        onProcessed(exportPath);
+        setExportStatus({ kind: 'ok', text: `Fichier renommé : ${newPath}` });
+        onRenamed?.(newPath);
+      } catch (err) {
+        setExportStatus({ kind: 'err', text: `Échec du renommage : ${String(err)}` });
+      } finally {
+        setExporting(false);
+      }
+      return;
+    }
+    // Réglages lus au moment du clic (ils vivent dans les Paramètres).
+    const destination: ExportDestination =
+      localStorage.getItem('herbier.destination') === 'ucs' ? 'ucs' : 'pick';
+    const normalizationEnabled = localStorage.getItem('herbier.normalizeEnabled') !== '0';
+    const savedNormalization = localStorage.getItem('herbier.normalization') as Normalization | null;
+    const targetDb = Number(localStorage.getItem('herbier.targetDb') ?? '-1');
+    // Destination : racine UCS + catégorie de 1er niveau (dossier créé par
+    // l'export), ou dossier choisi dans une boîte de dialogue.
+    let outputDir: string;
+    if (destination === 'ucs') {
+      if (!ucsRoot) {
+        setExportStatus({
+          kind: 'err',
+          text: 'Renseignez d’abord la racine UCS dans les Paramètres (bouton en haut à droite).',
+        });
+        return;
+      }
+      outputDir = `${ucsRoot.replace(/[\\/]+$/, '')}/${sanitizeFileNamePart(
+        selectedCat.category.toUpperCase(),
+      )}`;
+    } else {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const dir = await open({ directory: true, title: 'Dossier d’export des extraits' });
+      if (typeof dir !== 'string') return;
+      outputDir = dir;
+    }
 
     setExporting(true);
     setExportStatus(null);
     try {
+      const clampFade = (v: number) => Math.max(0, Math.min(200, Math.round(v)));
+      const fadeInMs = clampFade(Number(localStorage.getItem('herbier.fadeInMs') ?? '5') || 0);
+      const fadeOutMs = clampFade(Number(localStorage.getItem('herbier.fadeOutMs') ?? '5') || 0);
       const request: ExportRegionRequest = {
-        srcPath: audioPath,
-        startSec: region.start,
-        endSec: region.end,
+        srcPath: exportPath,
+        startSec: hasRegion ? region.start : 0,
+        endSec: hasRegion ? region.end : (durationSec as number),
         fadeInMs,
         fadeOutMs,
-        normalization,
-        targetDb,
-        outputDir: dir,
+        normalization: normalizationEnabled
+          ? savedNormalization === 'lufs'
+            ? 'lufs'
+            : 'peak'
+          : 'none',
+        targetDb: Number.isFinite(targetDb) ? targetDb : -1,
+        outputDir,
         outputFileName: previewName,
+        format: outputFormat,
+        comment: freeDescription,
       };
       const result = await invoke<{ outputPath: string }>('export_region', { request });
-      setExportStatus({ kind: 'ok', text: `Extrait exporté : ${result.outputPath}` });
+      onProcessed(exportPath);
+      setExportStatus({
+        kind: 'ok',
+        text: `Extrait exporté (${hasRegion ? 'région' : 'fichier entier'}) : ${result.outputPath}`,
+      });
     } catch (err) {
       setExportStatus({ kind: 'err', text: `Échec de l’export : ${String(err)}` });
     } finally {
@@ -126,9 +293,34 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
     setShowSuggestions(false);
   };
 
+  /** Repart de zéro pour un nouveau catalogage : tout est vidé sauf le CreatorID. */
+  const resetCatalog = () => {
+    setSelectedCat(null);
+    setCatQuery('');
+    setShowSuggestions(false);
+    setFxDescription('');
+    setKeywords([]);
+    setKeywordDraft('');
+    setKeywordNotice(null);
+    setFreeDescription('');
+    setSourceId('');
+    localStorage.setItem('herbier.sourceId', '');
+    setExportStatus(null);
+  };
+
   return (
-    <aside className="w-[22rem] shrink-0 overflow-y-auto p-4 panel flex flex-col gap-4">
-      <h2 className="text-sm font-semibold tracking-wide">Catalogage UCS</h2>
+    <aside className="w-[22rem] shrink-0 panel flex flex-col min-h-0">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold tracking-wide">Catalogage UCS</h2>
+        <button
+          className="btn text-xs"
+          onClick={resetCatalog}
+          title="Vider la catégorie, la description, les mots clés, la description libre et le SourceID (le CreatorID est conservé)"
+        >
+          Réinitialiser
+        </button>
+      </div>
 
       {/* CatID */}
       <div className="relative">
@@ -191,7 +383,7 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
           >
             {suggestions.length === 0 && (
               <div className="px-3 py-2 text-xs" style={{ color: 'var(--text-faint)' }}>
-                Aucune catégorie trouvée (échantillon UCS limité).
+                Aucune catégorie trouvée.
               </div>
             )}
             {suggestions.map((cat, i) => (
@@ -201,8 +393,13 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => chooseSuggestion(cat)}
               >
-                <span className="text-sm font-medium">{cat.catId}</span>
-                <span className="text-xs text-right" style={{ color: 'var(--text-soft)' }}>
+                <span
+                  className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                  style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', color: 'var(--accent-strong)' }}
+                >
+                  {cat.catId}
+                </span>
+                <span className="text-xs text-right flex-1" style={{ color: 'var(--text-soft)' }}>
                   {cat.labelFr}
                 </span>
               </div>
@@ -313,69 +510,41 @@ export default function CatalogPanel({ audioPath, region }: CatalogPanelProps) {
         />
       </div>
 
-      {/* Export */}
-      <div className="flex flex-col gap-3 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <span className="label">Fondu entrée (ms)</span>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={200}
-              value={fadeInMs}
-              onChange={(e) => setFadeInMs(Math.max(0, Number(e.target.value) || 0))}
-            />
-          </div>
-          <div>
-            <span className="label">Fondu sortie (ms)</span>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={200}
-              value={fadeOutMs}
-              onChange={(e) => setFadeOutMs(Math.max(0, Number(e.target.value) || 0))}
-            />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <span className="label">Normalisation</span>
-            <select
-              className="select"
-              value={normalization}
-              onChange={(e) => setNormalization(e.target.value as Normalization)}
-            >
-              <option value="none">Aucune</option>
-              <option value="peak">Peak (dBFS)</option>
-              <option value="lufs">LUFS intégrée</option>
-            </select>
-          </div>
-          <div>
-            <span className="label">Cible (dB)</span>
-            <input
-              className="input"
-              type="number"
-              step={0.5}
-              value={targetDb}
-              disabled={normalization === 'none'}
-              onChange={(e) => setTargetDb(Number(e.target.value))}
-            />
+      {/* Réglages de traitement : destination, format, normalisation et fondus
+          vivent dans les Paramètres (bouton de l'en-tête). */}
+      </div>
+
+      {/* Pied épinglé : aperçu du nom final + export. */}
+      <div className="flex flex-col gap-3 p-4 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+        <div>
+          <span className="label">Nom final</span>
+          <div
+            className="filename-preview"
+            style={isSamplePreview ? { color: 'var(--text-faint)', fontStyle: 'italic' } : undefined}
+          >
+            {previewName}
           </div>
         </div>
 
-        <div>
-          <span className="label">Nom final</span>
-          <div className="filename-preview">{previewName}</div>
-        </div>
+        {!selectedCat && (
+          <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
+            Choisissez une catégorie (CatID) pour activer l’export.
+          </p>
+        )}
 
         <button
           className="btn btn-primary"
           onClick={exportRegion}
-          disabled={exporting || !audioPath}
+          disabled={exporting || !exportPath || !selectedCat}
+          title={
+            isUcsSource
+              ? 'Fichier déjà conforme UCS : il sera renommé sur place (sans réencodage)'
+              : region
+                ? 'Exporter la région sélectionnée'
+                : 'Aucune région tracée : le fichier entier sera exporté'
+          }
         >
-          {exporting ? 'Export en cours…' : 'Exporter l’extrait'}
+          {exporting ? 'Export en cours…' : isUcsSource ? 'Renommer le fichier' : 'Exporter l’extrait'}
         </button>
         {exportStatus && (
           <p

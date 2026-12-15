@@ -4,7 +4,8 @@ import Header from './components/Header';
 import FileList from './components/FileList';
 import WaveformPlayer, { type RegionSelection } from './components/WaveformPlayer';
 import CatalogPanel from './components/CatalogPanel';
-import type { AudioLevels, AudioMetadata, FileEntry } from './types';
+import SettingsModal from './components/SettingsModal';
+import type { AudioLevels, AudioMetadata, FileEntry, OutputFormat } from './types';
 import { formatDuration } from './utils/ucsHelpers';
 
 type Theme = 'dark' | 'light';
@@ -21,11 +22,31 @@ export default function App() {
   const [levels, setLevels] = useState<AudioLevels | null>(null);
   const [region, setRegion] = useState<RegionSelection | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Racine de la bibliothèque UCS (Paramètres), partagée au panneau d'export. */
+  const [ucsRoot, setUcsRoot] = useState(() => localStorage.getItem('herbier.ucsRoot') ?? '');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Format de sortie (Paramètres) ; partagé au panneau pour l'extension du nom final. */
+  const [outputFormat, setOutputFormat] = useState<OutputFormat>(
+    () => (localStorage.getItem('herbier.outputFormat') as OutputFormat) || 'source',
+  );
+  /** Sources déjà exportées au moins une fois (marqueur « traité » de la liste). */
+  const [processedFiles, setProcessedFiles] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('herbier.processed');
+      const value = raw ? JSON.parse(raw) : [];
+      return Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   /** Remontage du lecteur pour reconstruire le graphe audio (son muet). */
   const [playerEpoch, setPlayerEpoch] = useState(0);
   /** Position et état de lecture à restaurer après un remontage. */
   const [resumePlayback, setResumePlayback] = useState<{ time: number; play: boolean; repair?: boolean } | null>(null);
   const playPauseRef = useRef<(() => void) | null>(null);
+
+  // Rafraîchissement de la liste de fichiers (ex. après un renommage).
+  const refreshRef = useRef<(() => void) | null>(null);
   /** Action « lecture seule » du lecteur (double-clic dans la liste). */
   const playRef = useRef<(() => void) | null>(null);
   /** Tentatives de réparation du graphe audio déjà effectuées. */
@@ -117,6 +138,19 @@ export default function App() {
     playRef.current = fn;
   }, []);
 
+  const markProcessed = useCallback((path: string) => {
+    setProcessedFiles((prev) => {
+      if (prev.some((p) => p.toLowerCase() === path.toLowerCase())) return prev;
+      const next = [...prev, path];
+      try {
+        localStorage.setItem('herbier.processed', JSON.stringify(next));
+      } catch {
+        // Stockage indisponible : le marqueur restera valable pour la session.
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
@@ -137,11 +171,16 @@ export default function App() {
       <Header
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
       <div className="flex flex-1 min-h-0 gap-3 p-3">
         <FileList
           selectedPath={metadata?.filePath ?? null}
+          processedPaths={processedFiles}
           onSelect={onSelectFile}
+          registerRefresh={(fn) => {
+            refreshRef.current = fn;
+          }}
         />
         <main className="flex-1 min-w-0 flex flex-col gap-3">
           {metadata && (
@@ -216,8 +255,38 @@ export default function App() {
             </div>
           )}
         </main>
-        <CatalogPanel audioPath={audioPath} region={region} />
+        <CatalogPanel
+          exportPath={sourcePath ?? audioPath}
+          durationSec={metadata?.durationSec ?? null}
+          region={region}
+          outputFormat={outputFormat}
+          ucsRoot={ucsRoot}
+          onProcessed={markProcessed}
+          onRenamed={(newPath) => {
+            refreshRef.current?.();
+            void loadFile(newPath);
+          }}
+        />
       </div>
+      {settingsOpen && (
+        <SettingsModal
+          ucsRoot={ucsRoot}
+          onChangeUcsRoot={(root) => {
+            setUcsRoot(root);
+            try {
+              localStorage.setItem('herbier.ucsRoot', root);
+            } catch {
+              // Stockage indisponible : la racine restera valable pour la session.
+            }
+          }}
+          outputFormat={outputFormat}
+          onChangeOutputFormat={(format) => {
+            setOutputFormat(format);
+            localStorage.setItem('herbier.outputFormat', format);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 }

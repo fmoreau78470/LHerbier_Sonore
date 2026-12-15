@@ -14,7 +14,7 @@ Esprit d'atelier d'écoute soigné, simple et **non destructif** : les fichiers 
 | Interface | React 18 + TypeScript + Tailwind CSS 4 (Vite 6) |
 | Forme d'onde | wavesurfer.js 7 + plugin Regions |
 | Traitement audio | FFmpeg / FFprobe (découpe, micro-fondus, normalisation Peak et LUFS) |
-| Catalogage | Base UCS en français (`src/data/ucs_sample_fr.json`) |
+| Catalogage | Base UCS complète en français (`src/data/ucs_fr.json`) |
 
 ```
 LHerbier_Sonore/
@@ -28,15 +28,16 @@ LHerbier_Sonore/
 │   ├── index.css               # Thèmes sombre doux / clair apaisant (variables CSS)
 │   ├── types.ts
 │   ├── components/
-│   │   ├── Header.tsx          # En-tête « L'Herbier sonore » + bascule de thème
+│   │   ├── Header.tsx          # En-tête « L'Herbier sonore » + bascule de thème + Paramètres
+│   │   ├── SettingsModal.tsx   # Paramètres : destination, format, normalisation, micro-fondus
 │   │   ├── FileList.tsx        # Dossiers mémorisés (re-balayés au démarrage) + fichiers isolés, glisser-déposer
 │   │   ├── OutputPanel.tsx     # Panneau de sortie : choix du périphérique, vu-mètre, potard LEVEL
 │   │   ├── WaveformPlayer.tsx  # Forme d'onde, timeline, régions, boucle, zoom, gain d'écoute
-│   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom
+│   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom + export/renommage
 │   ├── utils/
 │   │   └── ucsHelpers.ts       # Recherche sans accents, mots clés, FXName, nom UCS
 │   └── data/
-│       └── ucs_sample_fr.json  # ~20 catégories UCS courantes en français
+│       └── ucs_fr.json         # Liste UCS v8.2.1 complète (753 CatID) traduite en français
 └── src-tauri/                  # Backend Rust (Tauri v2)
     ├── tauri.conf.json
     ├── Cargo.toml
@@ -45,11 +46,12 @@ LHerbier_Sonore/
         ├── main.rs
         └── lib.rs              # Commandes : probe_audio, prepare_preview, is_directory,
                                 # scan_files, measure_levels, source_stat,
-                                # list_output_devices, export_region (FFmpeg)
+                                # list_output_devices, export_region (FFmpeg),
+                                # rename_source (renommage sans réencodage)
                                 # + protocole peaks:// (cache ReaPeaks)
 ```
 
-## Fonctionnalités (v0.1.3)
+## Fonctionnalités (v0.1.4)
 
 - **Cache de pics instantané (façon REAPER)** : à la première analyse, les crêtes de chaque fichier audio sont écrites au format ReaPeaks de REAPER dans `peaks/<fichier>.reapeaks`, **à côté de la source** — le cache est donc partagé avec REAPER, qui le lit et l'exploite tel quel. Aux lectures suivantes, la forme d'onde s'affiche **instantanément**, sans décodage (transport via les protocoles `asset://`/`peaks://`, écriture atomique). Le cache est invalidé automatiquement si la source change (date de modification ou taille).
 - **Bibliothèque par dossiers mémorisés** : déposez (ou ouvrez) un ou plusieurs dossiers — ils sont mémorisés et **re-balayés au démarrage** (commande `scan_files`, sous-dossiers inclus, fichiers audio uniquement) ; les fichiers isolés déposés en direct sont mémorisés tels quels. La liste, groupée par dossier, persiste d'une session à l'autre.
@@ -58,9 +60,11 @@ LHerbier_Sonore/
 - **Niveaux sonores** : pour chaque fichier chargé, mesure en tâche de fond du **pic d'échantillon en dBFS** (`volumedetect`) et de la **sonorité intégrée LUFS-I** (`loudnorm`, ITU-R BS.1770), affichés sous le panneau de sortie.
 - **Gain d'écoute (potard LEVEL)** : potentiomètre rotatif (SVG) de −∞ à +24 dB — glisser vertical (Maj = pas fin), molette, double-clic = 0 dB — appliqué dans une chaîne WebAudio dédiée (indépendant du volume du périphérique système) ; il **amplifie** au-delà de l'unité. La **forme d'onde suit le potard** (crêtes remises à l'échelle, zone écrêtée affichée à pleine amplitude) et un **vu-mètre à une barre par voie** (−48 à +6 dBFS, graduation dB, marqueur de crête) visualise le niveau écouté. Un limiteur en bout de chaîne protège de l'écrêtage dur.
 - **Voies multiples** : autant de formes d'onde et de barres de vu-mètre que la source en comporte (stéréo = 2 formes d'onde empilées + vu-mètre double ; mono = 1 + 1).
-- **Découpage** : régions tracées et ajustables sur la forme d'onde, micro-fondu d'entrée/sortie paramétrable (5 ms par défaut).
-- **Normalisation à l'export** : Aucune, **Peak** (mesure `volumedetect` puis gain vers la cible dBFS) ou **LUFS** (`loudnorm`, cible -14 / -23 LUFS). Export WAV 24 bits vers un dossier choisi.
-- **Catalogage UCS en français** : recherche de CatID tolérante aux accents et à la casse (catégorie, sous-catégorie, libellé, synonymes) ; mots clés saisis à la volée (Entrée ou `,`, puces supprimables, 5 max) ; FXName = description courte + mots clés fusionnés sans doublon, avec option « supprimer les accents » et nettoyage des caractères interdits ; CreatorID et SourceID mémorisés ; description libre séparée ; aperçu dynamique `CatID_FXName_CreatorID_SourceID.wav` (segments vides omis).
+- **Découpage** : régions tracées et ajustables sur la forme d'onde, micro-fondus d'entrée/sortie paramétrables dans les Paramètres (5 ms par défaut, 0 à 200 ms).
+- **Paramètres (bouton en haut à droite)** : destination de l'export — **arborescence UCS** (racine mémorisée, dossier de la catégorie de 1er niveau créé par l'export) ou **choix du dossier à chaque export** (case « Choisir le répertoire ») —, format de sortie, normalisation (activée/désactivée, mode Peak ou LUFS, cible en dB) et micro-fondus entrée/sortie. Les réglages vivent dans les Paramètres et sont lus au moment de l'export.
+- **Normalisation et format à l'export** : Aucune, **Peak** (mesure `volumedetect` puis gain vers la cible dBFS) ou **LUFS** (`loudnorm`). Format choisi dans les Paramètres : comme la source (conteneur et codec conservés si PCM/FLAC/ALAC), WAV 32 bits flottant / 24 / 16 bits ou FLAC 24 bits (WAV 24 bits par défaut).
+- **Catalogage UCS en français** : recherche de CatID tolérante aux accents et à la casse (catégorie, sous-catégorie, libellé, synonymes) ; mots clés saisis à la volée (Entrée ou `,`, puces supprimables, 5 max) ; FXName = description courte + mots clés fusionnés sans doublon, avec option « supprimer les accents » et nettoyage des caractères interdits ; CreatorID et SourceID mémorisés ; description libre séparée (mémorisée en commentaire LIST/INFO dans l'extrait exporté) ; aperçu dynamique `CatID_FXName_CreatorID_SourceID.wav` (segments vides omis). L'export est bloqué (bouton grisé, message « Choisissez une catégorie ») tant qu'aucun CatID n'est sélectionné, et le bouton **Réinitialiser** vide la catégorie, la recherche, les mots clés et le SourceID en conservant le CreatorID mémorisé.
+- **Catalogage d'un fichier déjà conforme UCS** : au chargement, un nom `CatID[-UserCategory]_FXName_CreatorID[_SourceID].ext` pré-remplit la catégorie, la description, le CreatorID et le SourceID (mots clés remis à zéro pour être complétés) ; l'export devient alors un **renommage sur place** (bouton « Renommer le fichier ») — le fichier importé est renommé avec le nom UCS reconstruit, sans réencodage, sans changement de format ni normalisation. Après le renommage, la liste de fichiers est re-balayée et le fichier renommé est rechargé.
 
 ## Transposer l'environnement de développement sur un autre ordinateur
 
@@ -139,6 +143,16 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.4 — Paramètres, base UCS complète et catalogage des fichiers déjà conformes (15 décembre 2026)
+
+- **Base UCS complète en français** (`src/data/ucs_fr.json`) : les 753 CatID officiels de la v8.2.1 avec les traductions françaises du fichier de traductions officiel (catégorie, sous-catégorie, libellés, synonymes FR + EN fusionnés et dédoublonnés sans accents) ; libellés désambiguïsés (`Catégorie – Sous-catégorie` quand la sous-catégorie se répète). L'ancien échantillon (`ucs_sample_fr.json`) est supprimé ; les CatID inventés de la première mouture sont remplacés par les identifiants officiels.
+- **Modale Paramètres** (`SettingsModal.tsx`, bouton « Paramètres » de l'en-tête) : les réglages de traitement quittent le panneau de catalogage — destination de l'export (arborescence UCS avec racine mémorisée `herbier.ucsRoot`, ou case « Choisir le répertoire à chaque export » `herbier.destination`), format de sortie (`herbier.outputFormat` : comme la source, WAV 32 f / 24 / 16 bits, FLAC 24 bits — la source PCM/FLAC/ALAC garde son conteneur et son codec via FFprobe), normalisation (activée, mode Peak/LUFS, cible dB) et micro-fondus entrée/sortie (0 à 200 ms, 5 ms par défaut). Tous les réglages sont persistés et lus au moment du clic sur Exporter.
+- **Export verrouillé sans catégorie** : le bouton Exporter est grisé et le message « Choisissez une catégorie (CatID) pour activer l'export. » est affiché tant qu'aucune catégorie n'est sélectionnée.
+- **Fichiers déjà conformes UCS reconnus et pré-remplis** : au chargement d'un fichier dont le nom suit `CatID[-UserCategory]_FXName_CreatorID[_SourceID].ext`, le CatID est retrouvé dans la base (exact puis sans casse) et la catégorie, la description, le CreatorID et le SourceID sont pré-remplis ; les mots clés repartent de zéro pour être complétés.
+- **Renommage sur place à l'export** (`rename_source`, Rust) : pour ces fichiers, le bouton devient « Renommer le fichier » — le fichier importé est renommé avec le nom UCS reconstruit (extension d'origine conservée), sans réencodage, sans changement de format ni normalisation ; l'opération sert à compléter ou corriger les mots clés. En cas d'échec (fichier verrouillé en lecture, cible déjà existante…), l'erreur l'indique. Après le renommage, la liste de fichiers est re-balayée et le fichier renommé est rechargé (le pré-remplissage se rejoue sur le nouveau nom).
+- **Réinitialiser** : bouton du panneau de catalogage qui vide catégorie, recherche, description, mots clés et SourceID (et le SourceID mémorisé) en conservant le CreatorID.
+- Export : création automatique du dossier de destination manquant (`create_dir_all`).
+
 ### 0.1.3 — Panneau de sortie, timeline et bibliothèque mémorisée (14 décembre 2026)
 
 - **Panneau de sortie matériel** (`OutputPanel.tsx`, remplace `VuMeter.tsx`) : bandeau cliquable affichant le périphérique de sortie en cours (suffixe de pilote retiré, nom complet en info-bulle) et ouvrant un menu à la REAPER — entrée « Périphérique système » puis toutes les sorties Windows avec nom système (via la commande Rust `list_output_devices`, cpal) et voies `(1-N out)`, coche sur la sortie active. Routage réel du son via `AudioContext.setSinkId`, choix mémorisé (`herbier.outputDevice`) et réappliqué à chaque création du contexte, erreurs affichées sous le bandeau.
@@ -173,7 +187,7 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 - Liste de fichiers par dossier + glisser-déposer global ; métadonnées techniques via FFprobe ; pré-écoute AIFF via conversion FFmpeg temporaire.
 - Panneau de catalogage : recherche UCS en français sans accents, mots clés d'écoute (5 max, puces supprimables), FXName fusionné sans doublon, CreatorID/SourceID mémorisés, description libre, micro-fondus, normalisation Peak/LUFS, aperçu dynamique du nom `CatID_FXName_CreatorID_SourceID.wav`.
 - Backend Rust : commandes `probe_audio`, `prepare_preview`, `list_audio_files`, `export_region` (découpe FFmpeg, fondus, normalisation Peak par mesure `volumedetect`, LUFS par `loudnorm`).
-- `src/data/ucs_sample_fr.json` : 22 catégories UCS courantes avec synonymes français.
+- `src/data/ucs_fr.json` : liste UCS v8.2.1 officielle complète (82 catégories, 753 CatID) avec traductions françaises officielles (catégorie, sous-catégorie, synonymes FR + EN) et labels désambiguïsés (`Catégorie – Sous-catégorie` quand la sous-catégorie se répète).
 - `src/utils/ucsHelpers.ts` : recherche tolérante, fusion des mots clés, nettoyage du FXName, génération du nom UCS.
 - README : guide complet de transposition de l'environnement de développement sur un autre ordinateur (Windows ou macOS), avec dépannage courant.
 - Correctif : forme d'onde invisible en mode sombre (le canvas de wavesurfer ne résout pas les variables CSS — les couleurs du thème sont désormais lues au moment du dessin et mises à jour au changement de thème, régions comprises).
@@ -183,6 +197,6 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 - loudnorm deux passes (mesure puis normalisation) pour une LUFS plus fidèle.
 - Export en série de toutes les régions d'un fichier.
-- Base UCS complète (CatID officiels) et gestion des marqueurs persistés par fichier.
+- Gestion des marqueurs persistés par fichier.
 - Reprise de session des régions en cours (le dernier dossier exploré est déjà mémorisé depuis la 0.1.1).
 - Signatures macOS (codesign / notarization) pour la distribution.

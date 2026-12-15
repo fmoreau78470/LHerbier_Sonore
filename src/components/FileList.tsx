@@ -58,11 +58,20 @@ function mergePaths(current: string[], added: string[]): string[] {
 
 interface FileListProps {
   selectedPath: string | null;
+  /** Sources déjà exportées (marqueur « traité »). */
+  processedPaths?: string[];
   /** play : double-clic — charger le fichier et lancer la lecture. */
   onSelect: (file: FileEntry, play?: boolean) => void;
+  /** Enregistre une fonction de rafraîchissement (re-balayage des dossiers). */
+  registerRefresh?: (fn: () => void) => void;
 }
 
-export default function FileList({ selectedPath, onSelect }: FileListProps) {
+export default function FileList({
+  selectedPath,
+  processedPaths,
+  onSelect,
+  registerRefresh,
+}: FileListProps) {
   // Dossiers déposés (mémorisés, re-balayés au démarrage) et fichiers audio
   // isolés déposés en direct (mémorisés tels quels).
   const [roots, setRoots] = useState<string[]>(() => loadSavedStrings(ROOTS_KEY));
@@ -110,6 +119,15 @@ export default function FileList({ selectedPath, onSelect }: FileListProps) {
     const saved = loadSavedStrings(ROOTS_KEY);
     if (saved.length > 0) void scanRoots(saved);
   }, [scanRoots]);
+
+  // Dossiers courants accessibles depuis le rappel de rafraîchissement.
+  const rootsRef = useRef<string[]>(roots);
+  rootsRef.current = roots;
+
+  // Permet à l'application de demander un re-balayage (ex. après un renommage).
+  useEffect(() => {
+    registerRefresh?.(() => void scanRoots(rootsRef.current));
+  }, [registerRefresh, scanRoots]);
 
   /** Ajoute des dossiers à la zone (dédupe), mémorise et re-balaye. */
   const addRoots = (dirs: string[]) => {
@@ -198,6 +216,9 @@ export default function FileList({ selectedPath, onSelect }: FileListProps) {
 
   const renderFile = (file: FileEntry) => {
     const isSel = file.path === selectedPath;
+    const isProcessed = (processedPaths ?? []).some(
+      (p) => p.toLowerCase() === file.path.toLowerCase(),
+    );
     // Extension rendue à part, en couleur atténuée, pour la lisibilité.
     const dot = file.name.lastIndexOf('.');
     const base = dot > 0 ? file.name.slice(0, dot) : file.name;
@@ -215,9 +236,20 @@ export default function FileList({ selectedPath, onSelect }: FileListProps) {
           onClick={() => onSelect(file)}
           onDoubleClick={() => onSelect(file, true)}
         >
-          <span className="block truncate">
-            {base}
-            {ext && <span style={{ color: isSel ? undefined : 'var(--text-faint)' }}>{ext}</span>}
+          <span className="flex items-baseline gap-1.5">
+            <span className="block truncate flex-1 min-w-0">
+              {base}
+              {ext && <span style={{ color: isSel ? undefined : 'var(--text-faint)' }}>{ext}</span>}
+            </span>
+            {isProcessed && (
+              <span
+                className="shrink-0"
+                style={{ color: 'var(--accent-strong)' }}
+                title="Déjà exporté au moins une fois"
+              >
+                ✓
+              </span>
+            )}
           </span>
         </button>
       </li>

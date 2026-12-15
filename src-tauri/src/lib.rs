@@ -68,6 +68,11 @@ pub struct ExportRequest {
     target_db: f64,
     output_dir: String,
     output_file_name: String,
+    /// Format de sortie : `source` (comme la source), `wav32f`, `wav24`,
+    /// `wav16`, `flac24`. Absent ou inconnu = WAV 24 bits.
+    format: Option<String>,
+    /// Description libre écrite dans les métadonnées (comment BWF/RIFF).
+    comment: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -492,6 +497,73 @@ fn measure_peak_db(src: &str, start: f64, end: f64) -> Result<f64, String> {
 }
 
 #[tauri::command]
+/// Résout « comme la source » : même conteneur et codec réencodable à
+/// l'identique (PCM, FLAC, ALAC) ; repli sur WAV 16 bits pour un source
+/// lossy (mp3, aac…) afin de ne jamais écrire du PCM sous une extension
+/// perdante ou l'inverse.
+fn source_format(src_path: &str) -> Result<(String, String), String> {
+    const LOSSLESS_CODECS: &[&str] = &["flac", "alac"];
+    let probe = run_ffprobe(src_path)?;
+    let codec = probe["streams"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|s| s["codec_name"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let container = probe["format"]["format_name"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+
+    let extension = match container.as_str() {
+        "wav" => "wav",
+        "aiff" | "aif" => "aiff",
+        "flac" => "flac",
+        "caf" => "caf",
+        "w64" => "w64",
+        _ => "",
+    };
+    let codec_ok = codec.starts_with("pcm_") || LOSSLESS_CODECS.contains(&codec.as_str());
+    if codec_ok && !extension.is_empty() {
+        Ok((codec, extension.to_string()))
+    } else {
+        Ok(("pcm_s16le".to_string(), "wav".to_string()))
+    }
+}
+
+/// Renomme sur place un fichier source déjà conforme UCS (compléter/modifier
+/// le catalogage sans réencoder : ni format, ni normalisation, ni métadonnées).
+#[tauri::command]
+async fn rename_source(src_path: String, new_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if new_name.contains('/') || new_name.contains('\\') || new_name.contains("..") {
+            return Err("nom de fichier invalide".to_string());
+        }
+        let src = Path::new(&src_path);
+        if !src.is_file() {
+            return Err("fichier source introuvable".to_string());
+        }
+        let dir = src
+            .parent()
+            .ok_or_else(|| "chemin sans dossier parent".to_string())?;
+        let dest = dir.join(&new_name);
+        if dest.exists() {
+            return Err(format!("un fichier nommé « {new_name} » existe déjà dans le dossier"));
+        }
+        std::fs::rename(src, &dest).map_err(|e| {
+            format!("renommage impossible (fichier ouvert dans la lecture ?) : {e}")
+        })?;
+        Ok(dest.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+#[tauri::command]
 async fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
     // Export ffmpeg (mesure du pic + encodage) : hors du fil IPC.
     tauri::async_runtime::spawn_blocking(move || export_region_impl(request))
@@ -504,6 +576,19 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     if duration <= 0.0 {
         return Err("la région sélectionnée est vide".to_string());
     }
+
+    // Format de sortie : codec + extension. `source` reprend le conteneur et
+    // le codec de la source quand ils sont réencodables tels quels (PCM, FLAC,
+    // ALAC) ; sinon repli sur WAV 16 bits pour ne jamais écrire du PCM dans
+    // une extension lossy (ou l'inverse).
+    let (codec, extension) = match request.format.as_deref() {
+        Some("flac24") => ("flac".to_string(), "flac".to_string()),
+        Some("wav32f") => ("pcm_f32le".to_string(), "wav".to_string()),
+        Some("wav16") => ("pcm_s16le".to_string(), "wav".to_string()),
+        Some("source") => source_format(&request.src_path)?,
+        // `wav24`, valeur absente ou inconnue : WAV 24 bits.
+        _ => ("pcm_s24le".to_string(), "wav".to_string()),
+    };
 
     let mut filters: Vec<String> = Vec::new();
     let mut peak_gain: Option<f64> = None;
@@ -535,13 +620,27 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
         filters.push(format!("afade=t=out:st={out_start:.3}:d={fade_out:.3}"));
     }
 
-    let output_file_name = if request.output_file_name.to_lowercase().ends_with(".wav") {
+    let output_file_name = if request
+        .output_file_name
+        .to_lowercase()
+        .ends_with(&format!(".{extension}"))
+    {
         request.output_file_name.clone()
     } else {
-        format!("{}.wav", request.output_file_name)
+        // Remplace une extension différente éventuelle (l'aperçu affichait
+        // .wav mais le format choisi produit .flac, ou l'inverse).
+        let stem = request
+            .output_file_name
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(&request.output_file_name);
+        format!("{stem}.{extension}")
     };
     let output_path = Path::new(&request.output_dir).join(&output_file_name);
     let output_str = output_path.to_string_lossy().to_string();
+
+    std::fs::create_dir_all(&request.output_dir)
+        .map_err(|e| format!("impossible de créer le dossier de destination : {e}"))?;
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-y", "-v", "info"])
@@ -553,7 +652,14 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     if !filters.is_empty() {
         cmd.args(["-af", &filters.join(",")]);
     }
-    cmd.args(["-c:a", "pcm_s24le", &output_str]);
+    // Description libre -> métadonnées internes (comment / ICMT pour le WAV).
+    if let Some(comment) = request.comment.as_deref() {
+        let comment = comment.trim();
+        if !comment.is_empty() {
+            cmd.args(["-metadata", &format!("comment={comment}")]);
+        }
+    }
+    cmd.args(["-c:a", &codec, &output_str]);
 
     let output = cmd
         .output()
@@ -632,7 +738,8 @@ pub fn run() {
             measure_levels,
             source_stat,
             list_output_devices,
-            export_region
+            export_region,
+            rename_source
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de L'Herbier sonore");
