@@ -39,10 +39,16 @@ function decodeReapeaksValue(v: number, encoded: boolean): number {
  * « RPKL » (v1.2, mêmes paires en encodage large domaine des médias
  * flottants). Les mipmaps spectrales (-(int)'s'), spectrogramme (-(int)'g')
  * et loudness (-(int)'r'/'l') sont reconnues pour être sautées ; la mipmap
- * principale la plus fine est renvoyée en crêtes signées par voie.
+ * principale la plus fine est renvoyée en paires crête max/min par bucket,
+ * par voie. Les tableaux produits sont marqués dans reapeaksChannels :
+ * le tracé doit les traiter comme des crêtes par bucket, pas comme des
+ * échantillons bruts.
  * L'en-tête porte mtime et taille de la source : s'ils ne correspondent pas
  * au stat courant, le cache est déclaré périmé (null).
  */
+/** Tableaux de crêtes (paires max/min par bucket) issus du cache REAPER. */
+const reapeaksChannels = new WeakSet<Float32Array>();
+
 function readReapeaks(
   buf: ArrayBuffer,
   stat: { mtime: number; size: number },
@@ -95,7 +101,7 @@ function readReapeaks(
   const { div, n } = headers[best];
   const out: Float32Array[] = [];
   for (let c = 0; c < channels; c++) {
-    const arr = new Float32Array(n);
+    const arr = new Float32Array(n * 2);
     for (let b = 0; b < n; b++) {
       let hi: number;
       let lo: number;
@@ -105,10 +111,11 @@ function readReapeaks(
         hi = dv.getInt16(bestOff + (b * channels + c) * 4, true);
         lo = dv.getInt16(bestOff + (b * channels + c) * 4 + 2, true);
       }
-      const maxF = decodeReapeaksValue(hi, encoded);
-      const minF = decodeReapeaksValue(lo, encoded);
-      arr[b] = Math.abs(maxF) >= Math.abs(minF) ? maxF : minF;
+      // Format peaks de wavesurfer : paires entrelacées [max, min] par bucket.
+      arr[b * 2] = decodeReapeaksValue(hi, encoded);
+      arr[b * 2 + 1] = decodeReapeaksValue(lo, encoded);
     }
+    reapeaksChannels.add(arr);
     out.push(arr);
   }
   // Durée approchée : les pics de REAPER s'arrêtent à la seconde entière ;
@@ -250,6 +257,7 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
   if (width === 0 || height === 0) return;
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
+  ctx.lineJoin = 'round';
   const band = height / channels.length;
   for (let ch = 0; ch < channels.length; ch++) {
     const data = channels[ch];
@@ -258,7 +266,29 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
     const center = band * (ch + 0.5);
     const amp = band / 2 - 1;
     ctx.beginPath();
-    if (n >= width) {
+    if (reapeaksChannels.has(data as Float32Array)) {
+      // Crêtes du cache REAPER : paires [max, min] par bucket.
+      const m = n >> 1;
+      const bucketPx = width / m;
+      if (bucketPx >= 2) {
+        // Zoom profond : un segment vertical par bucket (résolution du cache).
+        for (let b = 0; b < m; b++) {
+          const x = Math.round(b * bucketPx + bucketPx / 2) + 0.5;
+          const yMax = Math.round(center - data[b * 2] * amp);
+          const yMin = Math.round(center - data[b * 2 + 1] * amp);
+          ctx.moveTo(x, yMax);
+          ctx.lineTo(x, yMin);
+        }
+      } else {
+        // Vue ajustée : contour de l'enveloppe des buckets.
+        ctx.moveTo(0, Math.round(center - data[0] * amp));
+        for (let b = 1; b < m; b++) ctx.lineTo(b * bucketPx, Math.round(center - data[b * 2] * amp));
+        for (let b = m - 1; b >= 0; b--) {
+          ctx.lineTo(b * bucketPx, Math.round(center - data[b * 2 + 1] * amp));
+        }
+      }
+    } else if (n >= width) {
+      // Échantillons bruts : enveloppe min/max par pixel, contour net.
       const top = new Float32Array(width);
       const bottom = new Float32Array(width);
       for (let px = 0; px < width; px++) {
@@ -274,18 +304,18 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
         top[px] = max;
         bottom[px] = min;
       }
-      ctx.moveTo(0, center - top[0] * amp);
-      for (let px = 1; px < width; px++) ctx.lineTo(px, center - top[px] * amp);
-      for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, center - bottom[px] * amp);
+      ctx.moveTo(0, Math.round(center - top[0] * amp));
+      for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
+      for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
     } else {
+      // Zoom profond : chaque échantillon est posé et relié par une ligne.
       for (let i = 0; i < n; i++) {
         const x = (i / (n - 1 || 1)) * width;
-        const y = center - data[i] * amp;
+        const y = Math.round(center - data[i] * amp);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
     }
-    ctx.closePath();
     ctx.stroke();
   }
 }
@@ -910,6 +940,7 @@ export default function WaveformPlayer({
         const v = p[i] * gain;
         out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
       }
+      if (reapeaksChannels.has(p)) reapeaksChannels.add(out);
       return out;
     });
     const duration = ws.getDuration() || 0;
