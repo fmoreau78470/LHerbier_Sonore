@@ -130,6 +130,24 @@ fn probe_audio(path: String) -> Result<AudioMetadata, String> {
     })
 }
 
+/// Commentaire (métadonnée `comment`/ICMT) du fichier, ou None s'il est absent.
+#[tauri::command]
+async fn read_source_comment(path: String) -> Result<Option<String>, String> {
+    // FFprobe peut prendre quelques centaines de millisecondes : hors du fil IPC.
+    tauri::async_runtime::spawn_blocking(move || {
+        let v = run_ffprobe(&path)?;
+        let tags = &v["format"]["tags"];
+        Ok(["comment", "COMMENT", "ICMT"]
+            .iter()
+            .find_map(|key| tags[key].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string))
+    })
+    .await
+    .map_err(|e| format!("lecture du commentaire interrompue : {e}"))?
+}
+
 #[tauri::command]
 async fn prepare_preview(path: String) -> Result<PreviewResult, String> {
     // La conversion AIFF -> WAV peut durer plusieurs secondes : hors du fil IPC.
@@ -535,10 +553,52 @@ fn source_format(src_path: &str) -> Result<(String, String), String> {
     }
 }
 
+/// Résultat d'un renommage : nouveau chemin et état de la mise à jour du
+/// commentaire (le renommage réussit même si la réécriture échoue).
+#[derive(serde::Serialize)]
+struct RenameResult {
+    new_path: String,
+    comment_updated: bool,
+    warning: Option<String>,
+}
+
+/// Réécrit le commentaire (métadonnée `comment`/ICMT) d'un fichier audio sans
+/// réencoder : copie de flux ffmpeg vers un fichier temporaire puis remplacement.
+fn rewrite_source_comment(path: &Path, comment: &str) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "fichier".to_string());
+    let tmp = path.with_file_name(format!(".herbier_tmp_{name}"));
+    let _ = std::fs::remove_file(&tmp);
+    let output = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0", "-c", "copy", "-metadata"])
+        .arg(format!("comment={comment}"))
+        .arg(&tmp)
+        .output()
+        .map_err(|e| format!("ffmpeg introuvable dans le PATH : {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let tail = String::from_utf8_lossy(&output.stderr);
+        let last = tail.lines().last().unwrap_or("erreur ffmpeg");
+        return Err(last.to_string());
+    }
+    std::fs::remove_file(path).map_err(|e| format!("remplacement impossible : {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("remplacement impossible : {e}"))?;
+    Ok(())
+}
+
 /// Renomme sur place un fichier source déjà conforme UCS (compléter/modifier
-/// le catalogage sans réencoder : ni format, ni normalisation, ni métadonnées).
+/// le catalogage sans réencoder : ni format, ni normalisation). Si `comment`
+/// est fourni, le commentaire des métadonnées est mis à jour (copie de flux).
 #[tauri::command]
-async fn rename_source(src_path: String, new_name: String) -> Result<String, String> {
+async fn rename_source(
+    src_path: String,
+    new_name: String,
+    comment: Option<String>,
+) -> Result<RenameResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if new_name.contains('/') || new_name.contains('\\') || new_name.contains("..") {
             return Err("nom de fichier invalide".to_string());
@@ -557,7 +617,22 @@ async fn rename_source(src_path: String, new_name: String) -> Result<String, Str
         std::fs::rename(src, &dest).map_err(|e| {
             format!("renommage impossible (fichier ouvert dans la lecture ?) : {e}")
         })?;
-        Ok(dest.to_string_lossy().to_string())
+        let new_path = dest.to_string_lossy().to_string();
+        let mut result = RenameResult {
+            new_path,
+            comment_updated: false,
+            warning: None,
+        };
+        if let Some(text) = comment.as_deref() {
+            match rewrite_source_comment(&dest, text) {
+                Ok(()) => result.comment_updated = true,
+                Err(e) => {
+                    result.warning =
+                        Some(format!("le commentaire n’a pas pu être mis à jour : {e}"))
+                }
+            }
+        }
+        Ok(result)
     })
     .await
     .map_err(|e| format!("tâche interrompue : {e}"))?
@@ -739,7 +814,8 @@ pub fn run() {
             source_stat,
             list_output_devices,
             export_region,
-            rename_source
+            rename_source,
+            read_source_comment
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de L'Herbier sonore");

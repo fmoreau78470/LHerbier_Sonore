@@ -107,11 +107,14 @@ export default function CatalogPanel({
    * clés, remis à zéro) sont repris du fichier. Sinon le formulaire reste tel quel.
    */
   const prefilledPathRef = useRef<string | null>(null);
+  /** Commentaire des métadonnées de la source courante (null : pas encore lu). */
+  const commentReadRef = useRef<string | null>(null);
   /** La source courante est déjà conforme UCS : l'export renomme sur place. */
   const [isUcsSource, setIsUcsSource] = useState(false);
   useEffect(() => {
     if (!exportPath || prefilledPathRef.current === exportPath) return;
     prefilledPathRef.current = exportPath;
+    commentReadRef.current = null;
     setIsUcsSource(false);
     const base = exportPath.split(/[\\/]/).pop() ?? '';
     const stem = base.replace(/\.[^.]+$/, '');
@@ -157,6 +160,22 @@ export default function CatalogPanel({
       setSourceId(v);
       localStorage.setItem('herbier.sourceId', v);
     }
+    // Description libre : relue depuis les métadonnées du fichier
+    // (commentaire BWF/RIFF, écrit à l'export). Ignorée si l'utilisateur
+    // a déjà changé de fichier entre-temps.
+    void invoke<string | null>('read_source_comment', { path: exportPath })
+      .then((comment) => {
+        if (prefilledPathRef.current === exportPath) {
+          commentReadRef.current = comment ?? '';
+          setFreeDescription(comment ?? '');
+        }
+      })
+      .catch(() => {
+        if (prefilledPathRef.current === exportPath) {
+          commentReadRef.current = '';
+          setFreeDescription('');
+        }
+      });
   }, [exportPath]);
 
   const commitKeyword = () => {
@@ -210,13 +229,26 @@ export default function CatalogPanel({
           sourceId,
           extension: ext,
         });
-        const newPath = await invoke<string>('rename_source', {
+        // Le commentaire n'est réécrit (copie de flux, sans réencodage) que
+        // si la description libre a été modifiée depuis la lecture du fichier.
+        const commentChanged = freeDescription !== (commentReadRef.current ?? '');
+        const result = await invoke<{
+          newPath: string;
+          commentUpdated: boolean;
+          warning: string | null;
+        }>('rename_source', {
           srcPath: exportPath,
           newName,
+          comment: commentChanged ? freeDescription : null,
         });
         onProcessed(exportPath);
-        setExportStatus({ kind: 'ok', text: `Fichier renommé : ${newPath}` });
-        onRenamed?.(newPath);
+        setExportStatus({
+          kind: result.warning ? 'err' : 'ok',
+          text: result.warning
+            ? `Fichier renommé, mais ${result.warning}`
+            : `Fichier renommé : ${result.newPath}`,
+        });
+        onRenamed?.(result.newPath);
       } catch (err) {
         setExportStatus({ kind: 'err', text: `Échec du renommage : ${String(err)}` });
       } finally {
