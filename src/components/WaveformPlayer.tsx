@@ -883,8 +883,8 @@ export default function WaveformPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorDb, vZoom, ready]);
 
-  /** Zoom horizontal d'un facteur donné, ancré au centre de la vue. */
-  const hZoomStep = useCallback((factor: number) => {
+  /** Zoom horizontal d'un facteur donné, ancré sous le curseur (ou au centre). */
+  const hZoomStep = useCallback((factor: number, anchorClientX?: number) => {
     const ws = wsRef.current;
     if (!ws) return;
     const duration = ws.getDuration();
@@ -894,15 +894,20 @@ export default function WaveformPlayer({
     const curPx = scroll.scrollWidth / duration;
     let next = curPx * factor;
     if (next <= fitPx * 1.05) next = 0;
-    const centerTime = (scroll.scrollLeft + scroll.clientWidth / 2) / (curPx || 1);
+    const rect = scroll.getBoundingClientRect();
+    const anchorX =
+      anchorClientX !== undefined
+        ? Math.min(Math.max(anchorClientX - rect.left, 0), scroll.clientWidth)
+        : scroll.clientWidth / 2;
+    const anchorTime = (scroll.scrollLeft + anchorX) / (curPx || 1);
     ws.zoom(next);
     const newPx = scroll.scrollWidth / duration;
-    scroll.scrollLeft = centerTime * newPx - scroll.clientWidth / 2;
+    scroll.scrollLeft = anchorTime * newPx - anchorX;
   }, []);
 
   /**
-   * Contrôles souris façon REAPER : molette = défilement horizontal,
-   * Ctrl/Cmd + molette = zoom horizontal, Maj + molette = zoom vertical,
+   * Contrôles souris : molette = zoom horizontal (ancré au curseur),
+   * Ctrl/Cmd + molette = déplacement horizontal, Maj + molette = zoom vertical,
    * Alt + clic gauche = remise à zéro des deux zooms.
    */
   useEffect(() => {
@@ -913,16 +918,17 @@ export default function WaveformPlayer({
       if (!ws) return;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        hZoomStep(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+        const scroll = getScrollContainer(ws);
+        if (scroll) {
+          const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          scroll.scrollLeft += delta * 2;
+        }
       } else if (e.shiftKey) {
         e.preventDefault();
         setVZoom((z) => Math.min(MAX_V_ZOOM, Math.max(1, z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP))));
       } else {
-        const scroll = getScrollContainer(ws);
-        if (scroll && scroll.scrollWidth > scroll.clientWidth) {
-          e.preventDefault();
-          scroll.scrollLeft += e.deltaY;
-        }
+        e.preventDefault();
+        hZoomStep(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP, e.clientX);
       }
     };
     const onMouseDown = (e: MouseEvent) => {
@@ -1112,8 +1118,8 @@ export default function WaveformPlayer({
         <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
           Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
           la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
-          défilement ; Ctrl/Cmd + molette : zoom horizontal ; Maj + molette : zoom vertical ; Alt + clic :
-          réinitialiser les zooms.
+          zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
+          Alt + clic : réinitialiser les zooms.
         </p>
       </div>
       <div
