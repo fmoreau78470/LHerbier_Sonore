@@ -883,8 +883,11 @@ export default function WaveformPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorDb, vZoom, ready]);
 
-  /** Zoom horizontal d'un facteur donné, ancré sous le curseur (ou au centre). */
-  const hZoomStep = useCallback((factor: number, anchorClientX?: number) => {
+  /**
+   * Zoom horizontal d'un facteur donné, ancré au pointeur de lecture : la tête
+   * garde sa position à l'écran (si elle est visible), sinon elle est centrée.
+   */
+  const hZoomStep = useCallback((factor: number) => {
     const ws = wsRef.current;
     if (!ws) return;
     const duration = ws.getDuration();
@@ -894,19 +897,17 @@ export default function WaveformPlayer({
     const curPx = scroll.scrollWidth / duration;
     let next = curPx * factor;
     if (next <= fitPx * 1.05) next = 0;
-    const rect = scroll.getBoundingClientRect();
+    const t = ws.getCurrentTime();
+    const playheadX = t * curPx - scroll.scrollLeft;
     const anchorX =
-      anchorClientX !== undefined
-        ? Math.min(Math.max(anchorClientX - rect.left, 0), scroll.clientWidth)
-        : scroll.clientWidth / 2;
-    const anchorTime = (scroll.scrollLeft + anchorX) / (curPx || 1);
+      playheadX >= 0 && playheadX <= scroll.clientWidth ? playheadX : scroll.clientWidth / 2;
     ws.zoom(next);
     const newPx = scroll.scrollWidth / duration;
-    scroll.scrollLeft = anchorTime * newPx - anchorX;
+    scroll.scrollLeft = t * newPx - anchorX;
   }, []);
 
   /**
-   * Contrôles souris : molette = zoom horizontal (ancré au curseur),
+   * Contrôles souris : molette = zoom horizontal (ancré au pointeur de lecture),
    * Ctrl/Cmd + molette = déplacement horizontal, Maj + molette = zoom vertical,
    * Alt + clic gauche = remise à zéro des deux zooms.
    */
@@ -928,7 +929,7 @@ export default function WaveformPlayer({
         setVZoom((z) => Math.min(MAX_V_ZOOM, Math.max(1, z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP))));
       } else {
         e.preventDefault();
-        hZoomStep(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP, e.clientX);
+        hZoomStep(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
       }
     };
     const onMouseDown = (e: MouseEvent) => {
