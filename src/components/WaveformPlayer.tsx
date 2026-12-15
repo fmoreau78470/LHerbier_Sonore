@@ -243,6 +243,14 @@ const ZOOM_STEP = 1.25;
 const MAX_V_ZOOM = 16;
 
 /**
+ * Densité d'échantillons par pixel en dessous de laquelle l'aire remplie
+ * cède la place à la courbe reliant les échantillons (zoom profond).
+ * 0,5 = l'aire remplie persiste jusqu'à deux pixels par échantillon ;
+ * 1 = bascule dès qu'il y a moins d'un échantillon par pixel.
+ */
+const FILL_SAMPLES_PER_PX = 0.5;
+
+/**
  * Tracé façon REAPER : enveloppe min/max dessinée en aire remplie (vue
  * ajustée), polyligne reliant chaque échantillon en zoom profond. La couleur
  * est celle posée par wavesurfer sur le contexte : couleur onde pour la passe
@@ -329,8 +337,9 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
         }
         fillEnvelope(top, bottom, center, amp);
       }
-    } else if (n >= width) {
-      // Échantillons bruts : enveloppe min/max par pixel, aire pleine.
+    } else if (n >= width * FILL_SAMPLES_PER_PX) {
+      // Échantillons bruts, assez denses : enveloppe min/max par pixel,
+      // aire pleine.
       const top = new Float32Array(width);
       const bottom = new Float32Array(width);
       for (let px = 0; px < width; px++) {
