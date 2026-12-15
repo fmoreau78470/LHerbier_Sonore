@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.esm.js';
+import Spectrogram from 'wavesurfer.js/dist/plugins/spectrogram.esm.js';
 import Timeline from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { formatDuration } from '../utils/ucsHelpers';
@@ -420,6 +421,47 @@ function readThemeColors() {
   };
 }
 
+/**
+ * Palette du spectrogramme : interpolation des points d'arrêt vers 256
+ * entrées RGBA. Thème sombre : charbon verdâtre → vert sauge → ambre →
+ * blanc chaud. Thème clair : blanc cassé → vert sauge → vert forêt →
+ * bleu profond → ocre (les fortes énergies restent lisibles sur les deux).
+ */
+function spectroColorMap(theme: 'dark' | 'light'): number[][] {
+  const stops: number[][] =
+    theme === 'dark'
+      ? [
+          [0.0, 10, 14, 12],
+          [0.25, 30, 52, 40],
+          [0.5, 90, 150, 100],
+          [0.78, 218, 182, 96],
+          [1.0, 255, 247, 226],
+        ]
+      : [
+          [0.0, 247, 249, 245],
+          [0.3, 186, 206, 182],
+          [0.6, 76, 126, 92],
+          [0.82, 46, 86, 138],
+          [1.0, 156, 96, 32],
+        ];
+  const map: number[][] = [];
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 0;
+    while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const [t0, r0, g0, b0] = stops[k];
+    const [t1, r1, g1, b1] = stops[k + 1];
+    const f = t1 === t0 ? 0 : (t - t0) / (t1 - t0);
+    map.push([
+      (r0 + (r1 - r0) * f) / 255,
+      (g0 + (g1 - g0) * f) / 255,
+      (b0 + (b1 - b0) * f) / 255,
+      1,
+    ]);
+  }
+  return map;
+}
+
 /** Bouton rond de transport, façon REAPER (icône SVG monochrome). */
 function TransportButton({
   onClick,
@@ -520,6 +562,15 @@ export default function WaveformPlayer({
   // Plage de la région sélectionnée (état réactif pour l'affichage
   // « Sélection : début → fin (durée) » près des contrôles de lecture).
   const [selRange, setSelRange] = useState<RegionSelection | null>(null);
+  // Vue du lecteur : forme d'onde ou spectrogramme (mémorisé).
+  const [viewMode, setViewMode] = useState<'onde' | 'spectre'>(() =>
+    localStorage.getItem('herbier.viewMode') === 'spectre' ? 'spectre' : 'onde',
+  );
+  const spectroRef = useRef<InstanceType<typeof Spectrogram> | null>(null);
+  // Buffer audio décodé pour le spectrogramme, mémorisé par fichier : le
+  // cache ReaPeaks évite à wavesurfer tout décodage (getDecodedData() nul),
+  // le spectrogramme a donc besoin de son propre décodage.
+  const decodedRef = useRef<{ path: string; buffer: AudioBuffer } | null>(null);
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
@@ -976,6 +1027,101 @@ export default function WaveformPlayer({
     }
   }, [theme]);
 
+  // Vue spectrogramme : le plugin est monté dans le wrapper de wavesurfer
+  // (canvasContainer en z 4, sous le conteneur des régions en z 5) et la
+  // forme d'onde est rendue transparente (le curseur reste dessiné) :
+  // régions, curseur, timeline, clic et glisser restent opérationnels et
+  // synchronisés — zoom et redessins déclenchent le re-rendu du plugin.
+  useEffect(() => {
+    spectroRef.current?.destroy();
+    spectroRef.current = null;
+    const ws = wsRef.current;
+    if (!ready || !ws) return;
+    const colors = readThemeColors();
+    if (viewMode === 'onde') {
+      ws.setOptions({ waveColor: colors.wave, progressColor: colors.progress });
+      return;
+    }
+    ws.setOptions({ waveColor: 'rgba(0,0,0,0)', progressColor: 'rgba(0,0,0,0)' });
+    const style = getComputedStyle(document.documentElement);
+    const v = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+
+    let cancelled = false;
+    const mount = async () => {
+      // Le plugin puise dans le buffer décodé de wavesurfer. Quand la forme
+      // d'onde vient du cache ReaPeaks, wavesurfer fabrique un pseudo-buffer
+      // à partir des pics — sampleRate = densité de pics (quelques centaines
+      // de Hz), inutilisable pour le spectrogramme. On le détecte (rythme
+      // bien plus bas que tout audio réel) et on le remplace par un vrai
+      // décodage du fichier, mémorisé tant que le fichier ne change pas.
+      const usable = (b: AudioBuffer | null): b is AudioBuffer => !!b && b.sampleRate >= 8000;
+      let buffer = ws.getDecodedData();
+      if (!usable(buffer) && audioPath && decodedRef.current?.path === audioPath) {
+        buffer = decodedRef.current.buffer;
+        (ws as unknown as { decodedData: AudioBuffer | null }).decodedData = buffer;
+      }
+      if (!usable(buffer) && audioPath) {
+        try {
+          const resp = await fetch(convertFileSrc(audioPath));
+          const decoded = await getSharedAudioContext().decodeAudioData(await resp.arrayBuffer());
+          if (cancelled) return;
+          decodedRef.current = { path: audioPath, buffer: decoded };
+          (ws as unknown as { decodedData: AudioBuffer | null }).decodedData = decoded;
+          buffer = decoded;
+        } catch (err) {
+          console.warn('Décodage audio pour le spectrogramme impossible', err);
+          return;
+        }
+      }
+      if (cancelled || !buffer) return;
+      const spec = Spectrogram.create({
+        // FFT 2048 + Hann : bon compromis précision fréquentielle (bourdon
+        // 50 Hz, vent) / réactivité. Échelle log lisible dans le bas du
+        // spectre ; un spectrogramme par voie, comme la forme d'onde.
+        // autoGain : le maximum du fichier est porté au sommet de la
+        // palette — sinon les points fixes du plugin (blanc à −20 dB,
+        // plancher −80 dB) rendent sombres les niveaux d'écoute courants.
+        autoGain: true,
+        fftSamples: 2048,
+        windowFunc: 'hann',
+        scale: 'logarithmic',
+        frequencyMin: 20,
+        frequencyMax: buffer.sampleRate / 2,
+        splitChannels: true,
+        height: ws.getWrapper().clientHeight || 96,
+        labels: true,
+        labelsBackground: v('--bg', '#101512'),
+        labelsColor: v('--text-faint', '#8a9a8a'),
+        colorMap: spectroColorMap(theme),
+        useWebWorker: true,
+      });
+      // L'enregistrement fournit au plugin sa référence wavesurfer et
+      // déclenche onInit : abonnements aux redessins et premier rendu. Sans
+      // lui, le plugin reste hors du DOM et muet.
+      ws.registerPlugin(spec);
+      // Le wrapper du plugin est en flux : superposition absolue au canvas de
+      // la forme d'onde (elle-même invisible dans ce mode).
+      const w = (spec as unknown as { wrapper?: HTMLElement }).wrapper;
+      if (w) {
+        w.style.position = 'absolute';
+        w.style.top = '0';
+        w.style.left = '0';
+        w.style.width = '100%';
+        w.style.height = '100%';
+      }
+      spectroRef.current = spec;
+    };
+    void mount();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, ready, theme, audioPath]);
+
+  const changeViewMode = (mode: 'onde' | 'spectre') => {
+    setViewMode(mode);
+    localStorage.setItem('herbier.viewMode', mode);
+  };
+
   /**
    * autoPlay peut arriver après le « ready » (double-clic sur un fichier en
    * cours de chargement : le premier clic a déjà monté le lecteur, qui n'est
@@ -1071,6 +1217,16 @@ export default function WaveformPlayer({
           disableLoop();
           regionsRef.current?.addRegion({ start: 0, end: t, color: readThemeColors().region });
         }
+        return;
+      }
+      // S : bascule de vue forme d'onde / spectrogramme.
+      if (key === 's' || key === 'S') {
+        e.preventDefault();
+        setViewMode((mode) => {
+          const next = mode === 'onde' ? 'spectre' : 'onde';
+          localStorage.setItem('herbier.viewMode', next);
+          return next;
+        });
         return;
       }
       // Échap / Suppr : effacer la région active.
@@ -1387,14 +1543,32 @@ export default function WaveformPlayer({
           <span className="text-sm tabular-nums ml-2" style={{ color: 'var(--text-soft)' }}>
             {formatDuration(currentTime)} / {formatDuration(totalTime)}
           </span>
-          {selRange && (
-            <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-soft)' }}>
+          <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-soft)' }}>
+            <div className="flex items-center rounded-md overflow-hidden" style={{ border: '1px solid var(--border)' }}>
+              {(['onde', 'spectre'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className="px-2 py-0.5"
+                  style={
+                    viewMode === mode
+                      ? { background: 'var(--accent-soft)', color: 'var(--accent-strong)' }
+                      : { color: 'var(--text-faint)' }
+                  }
+                  title={mode === 'onde' ? 'Forme d’onde (S pour basculer)' : 'Spectrogramme (S pour basculer)'}
+                  onClick={() => changeViewMode(mode)}
+                >
+                  {mode === 'onde' ? 'Onde' : 'Spectre'}
+                </button>
+              ))}
+            </div>
+            {selRange && (
               <span className="tabular-nums" style={{ color: 'var(--accent-strong)' }}>
                 Sélection : {formatDuration(selRange.start)} → {formatDuration(selRange.end)} (
                 {formatDuration(selRange.end - selRange.start)})
               </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
         <div className="relative">
           <div ref={containerRef} className="min-h-[120px]" />
@@ -1413,7 +1587,7 @@ export default function WaveformPlayer({
         <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
           Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
           la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). I / O :
-          début/fin de région ; Flèches : ±1 s (Maj : ±0,1 s) ; Début : début de région ; Échap : effacer
+          début/fin de région ; S : onde/spectre ; Flèches : ±1 s (Maj : ±0,1 s) ; Début : début de région ; Échap : effacer
           la région. Molette : zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette :
           zoom vertical ; Alt + clic : réinitialiser les zooms.
         </p>
