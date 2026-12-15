@@ -126,22 +126,30 @@ export function buildFxName(description: string, keywords: string[], stripAccent
 }
 
 /**
- * Génère le nom final au format UCS : CatID_FXName_CreatorID_SourceID.wav.
- * Les segments vides sont proprement omis ; pas d'underscores superflus.
+ * Génère le nom final au format UCS :
+ * CatID_FXName_CreatorID_SourceID_Enregistreur_Microphone.wav — les segments
+ * Enregistreur et Microphone (facultatifs) complètent le nom ; les segments
+ * vides sont proprement omis ; pas d'underscores superflus.
  */
 export function buildUcsFileName(parts: {
   catId?: string;
   fxName?: string;
   creatorId?: string;
   sourceId?: string;
+  recorder?: string;
+  microphone?: string;
   extension?: string;
+  stripAccents?: boolean;
 }): string {
+  const strip = parts.stripAccents ?? false;
   const segments = [
     // CatID conservé tel quel (format UCS officiel : AMBSubn, pas AMBSUBN).
     sanitizeFileNamePart(parts.catId ?? ''),
-    sanitizeFileNamePart(parts.fxName ?? ''),
-    sanitizeFileNamePart(parts.creatorId ?? '').toUpperCase(),
-    sanitizeFileNamePart(parts.sourceId ?? ''),
+    sanitizeFileNamePart(parts.fxName ?? '', strip),
+    sanitizeFileNamePart(parts.creatorId ?? '', strip).toUpperCase(),
+    sanitizeFileNamePart(parts.sourceId ?? '', strip),
+    sanitizeFileNamePart(parts.recorder ?? '', strip),
+    sanitizeFileNamePart(parts.microphone ?? '', strip),
   ].filter((s) => s.length > 0);
   const ext = (parts.extension ?? 'wav').replace(/^\./, '');
   return `${segments.join('_')}.${ext}`;

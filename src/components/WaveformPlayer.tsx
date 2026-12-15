@@ -372,6 +372,11 @@ export default function WaveformPlayer({
   const timelineElRef = useRef<HTMLElement | null>(null);
   const selectedRegionRef = useRef<Region | null>(null);
   const loopRef = useRef(loopRegion);
+  // Boucle : le retour au début de région ne doit se produire qu'au
+  // franchissement naturel de la fin (lecture qui la traverse), pas après un
+  // placement explicite de la tête de lecture au-delà de la fin (clic).
+  const prevTimeRef = useRef(0);
+  const clickSeekRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [ready, setReady] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -480,6 +485,10 @@ export default function WaveformPlayer({
         barWidth: 2,
         barGap: 1,
         barRadius: 2,
+        // Seek géré localement (écouteur clic sur le wrapper, plus bas) :
+        // l'interaction native cherche en double et entre en course avec la
+        // logique de boucle de région.
+        interact: false,
         url: convertFileSrc(audioPath),
         ...(cached ? { peaks: cached.channels, duration: cached.duration } : {}),
       });
@@ -575,7 +584,25 @@ export default function WaveformPlayer({
       onRegionChange({ start: region.start, end: region.end });
     };
 
+    // Une seule région à la fois : dès le début du tracé d'une nouvelle
+    // (region-initialized, au premier mouvement du glisser — pas au
+    // relâchement), la précédente est effacée.
+    regions.on('region-initialized', () => {
+      for (const other of regions.getRegions()) other.remove();
+    });
     regions.on('region-created', (region: Region) => {
+      // Glisser de quelques pixels pendant un clic crée une micro-région
+      // parasite : supprimée aussitôt (une région de largeur quasi nulle
+      // figerait la lecture en boucle sur place).
+      if (region.end - region.start < 0.01) {
+        region.remove();
+        return;
+      }
+      // Une seule région à la fois : la création d'une nouvelle efface la
+      // précédente (le tracé d'empan remplace la sélection).
+      for (const other of regionsRef.current?.getRegions() ?? []) {
+        if (other !== region) other.remove();
+      }
       region.setOptions({ color: readThemeColors().region });
       select(region);
     });
@@ -584,11 +611,29 @@ export default function WaveformPlayer({
         onRegionChange({ start: region.start, end: region.end });
       }
     });
+    // Clic sur la forme d'onde (dans ou hors région) : déplacer la tête de
+    // lecture à la position cliquée, lecture poursuivie si elle était en
+    // cours. Le seek natif de wavesurfer ne se déclenche pas de façon fiable
+    // ici ; le clic dans la région est géré par le même fonction (son
+    // gestionnaire stoppe la propagation avant l'écouteur du wrapper).
+    const seekFromClick = (e: MouseEvent) => {
+      const rect = ws.getWrapper().getBoundingClientRect();
+      const duration = ws.getDuration();
+      if (duration > 0 && rect.width > 0) {
+        const pos = ((e.clientX - rect.left) / rect.width) * duration;
+        clickSeekRef.current = true;
+        // Juste sous la fin : chercher exactement à la durée déclencherait
+        // « ended » et mettrait en pause.
+        ws.setTime(Math.max(0, Math.min(pos, duration - 0.005)));
+      }
+    };
     regions.on('region-clicked', (region: Region, e: MouseEvent) => {
       e.stopPropagation();
       select(region);
-      region.play();
+      seekFromClick(e);
     });
+    const wrapper = ws.getWrapper();
+    wrapper.addEventListener('click', seekFromClick);
 
     ws.on('ready', async () => {
       setReady(true);
@@ -663,7 +708,13 @@ export default function WaveformPlayer({
       resumeCtx();
       setCurrentTime(t);
       const region = selectedRegionRef.current;
-      if (loopRef.current && region && t >= region.end) {
+      const prev = prevTimeRef.current;
+      prevTimeRef.current = t;
+      if (clickSeekRef.current) {
+        // Placement explicite (clic) : la boucle reprendra au prochain
+        // franchissement naturel de la fin de région.
+        clickSeekRef.current = false;
+      } else if (loopRef.current && region && prev < region.end && t >= region.end) {
         ws.setTime(region.start);
         if (!ws.isPlaying()) void ws.play();
       }

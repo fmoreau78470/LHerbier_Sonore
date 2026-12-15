@@ -89,15 +89,25 @@ export default function CatalogPanel({
   const previewName = useMemo(
     () =>
       isSamplePreview
-        ? buildUcsFileName({ catId: 'UNCAT', fxName: 'Extrait', creatorId, sourceId, extension: outputExtension })
+        ? buildUcsFileName({
+            catId: 'UNCAT',
+            fxName: 'Extrait',
+            creatorId,
+            sourceId,
+            extension: outputExtension,
+            stripAccents,
+          })
         : buildUcsFileName({
             catId: selectedCat?.catId ?? '',
             fxName,
             creatorId,
             sourceId,
+            recorder,
+            microphone,
             extension: outputExtension,
+            stripAccents,
           }),
-    [isSamplePreview, selectedCat, fxName, creatorId, sourceId, outputExtension],
+    [isSamplePreview, selectedCat, fxName, creatorId, sourceId, recorder, microphone, outputExtension, stripAccents],
   );
 
   const persistIds = (creator: string, source: string) => {
@@ -133,17 +143,16 @@ export default function CatalogPanel({
       );
     if (!found) return;
     const tail = parts.slice(1);
-    let fxWords = tail;
-    let creator = '';
-    let source = '';
-    if (tail.length >= 3) {
-      source = tail[tail.length - 1];
-      creator = tail[tail.length - 2];
-      fxWords = tail.slice(0, -2);
-    } else if (tail.length === 2) {
-      creator = tail[1];
-      fxWords = tail.slice(0, 1);
-    }
+    // Segments : FXName_CreatorID[_SourceID[_Enregistreur[_Microphone]]] —
+    // l'FXName ne contient jamais d'underscore (nettoyage) : CreatorID est
+    // toujours le 2e segment. Le 3e n'est un SourceID que s'il a la forme
+    // d'un identifiant (majuscules et chiffres, sans espace) : sinon c'est un
+    // segment Enregistreur/Microphone (SourceID absent). Enregistreur et
+    // Microphone ne sont de toute façon pas repris du nom : ils sont relus
+    // dans les balises du fichier.
+    const fxWords = tail.slice(0, 1);
+    const creator = tail.length >= 2 ? tail[1] : '';
+    const source = tail.length >= 3 && /^[A-Z0-9]+$/.test(tail[2]) ? tail[2] : '';
     const cleanId = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
     setIsUcsSource(true);
     setSelectedCat(found);
@@ -271,7 +280,10 @@ export default function CatalogPanel({
           fxName,
           creatorId,
           sourceId,
+          recorder,
+          microphone,
           extension: ext,
+          stripAccents,
         });
         // Les métadonnées complètes sont réécrites dans le fichier (copie de
         // flux, sans réencodage) ; le fichier est déplacé seulement si le nom

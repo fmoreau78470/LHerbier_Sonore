@@ -684,18 +684,16 @@ async fn rename_source(
         let dir = src
             .parent()
             .ok_or_else(|| "chemin sans dossier parent".to_string())?;
-        let dest = dir.join(&new_name);
+        let mut dest = dir.join(&new_name);
         let same_name = dest
             .file_name()
             .zip(src.file_name())
             .map(|(d, s)| d.eq_ignore_ascii_case(s))
             .unwrap_or(false);
         if !same_name {
-            if dest.exists() {
-                return Err(format!(
-                    "un fichier nommé « {new_name} » existe déjà dans le dossier"
-                ));
-            }
+            // Collision : incrément -01, -02… avant l'extension plutôt qu'une
+            // erreur ou un écrasement du fichier existant.
+            dest = first_free(&dest);
             std::fs::rename(src, &dest).map_err(|e| {
                 format!("renommage impossible (fichier ouvert dans la lecture ?) : {e}")
             })?;
@@ -951,6 +949,24 @@ fn append_id3_chunks(path: &Path, frames: &[(&str, String)]) -> std::io::Result<
     Ok(())
 }
 
+/// Premier chemin libre : si `path` existe déjà, un incrément -01, -02… est
+/// inséré avant l'extension (aucun fichier n'est jamais écrasé).
+fn first_free(path: &Path) -> std::path::PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    for n in 1..1000u32 {
+        let candidate = dir.join(format!("{stem}-{n:02}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    path.to_path_buf()
+}
+
 fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     let duration = request.end_sec - request.start_sec;
     if duration <= 0.0 {
@@ -1017,7 +1033,9 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
             .unwrap_or(&request.output_file_name);
         format!("{stem}.{extension}")
     };
-    let output_path = Path::new(&request.output_dir).join(&output_file_name);
+    // Collision : l'incrément -01, -02… est ajouté avant l'extension plutôt
+    // que d'écraser un export précédent de même nom.
+    let output_path = first_free(&Path::new(&request.output_dir).join(&output_file_name));
     let output_str = output_path.to_string_lossy().to_string();
 
     std::fs::create_dir_all(&request.output_dir)
