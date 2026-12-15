@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "lherbier-sonore"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "cpal",
  "percent-encoding",

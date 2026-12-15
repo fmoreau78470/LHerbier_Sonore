@@ -73,7 +73,7 @@ export default function Knob({
     if (!el || disabled) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      onT(clamped + (e.deltaY < 0 ? 1 : -1) * wheelStep(e.shiftKey));
+      onT(Math.min(1, Math.max(0, clamped + (e.deltaY < 0 ? 1 : -1) * wheelStep(e.shiftKey))));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -101,7 +101,7 @@ export default function Knob({
         onPointerMove={(e) => {
           const d = dragRef.current;
           if (!d || disabled) return;
-          onT(d.t + (d.y - e.clientY) * dragSensitivity);
+          onT(Math.min(1, Math.max(0, d.t + (d.y - e.clientY) * dragSensitivity)));
         }}
         onPointerUp={() => {
           dragRef.current = null;

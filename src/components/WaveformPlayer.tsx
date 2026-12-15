@@ -1084,7 +1084,7 @@ export default function WaveformPlayer({
     if (!ready || !ws) return;
     const colors = readThemeColors();
     if (viewMode === 'onde') {
-      ws.setOptions({ waveColor: colors.wave, progressColor: colors.progress });
+      ws.setOptions({ waveColor: colors.wave, progressColor: colors.progress, height: 96 });
       return;
     }
     ws.setOptions({ waveColor: 'rgba(0,0,0,0)', progressColor: 'rgba(0,0,0,0)' });
@@ -1119,6 +1119,14 @@ export default function WaveformPlayer({
         }
       }
       if (cancelled || !buffer) return;
+      // Un spectre par voie, empilés : la hauteur passée au plugin est celle
+      // DE CHAQUE VOIE (le plugin multiplie lui-même par le nombre de voies).
+      // Elle est élargie en mode Spectre pour faciliter la lecture, puis
+      // restaurée au retour en vue Onde. Échelle fixe 20 Hz – 20 kHz (bornée
+      // au Nyquist pour les faibles taux d'échantillonnage).
+      const channels = Math.max(1, buffer.numberOfChannels);
+      const perChannel = channels > 1 ? 120 : 160;
+      ws.setOptions({ height: perChannel });
       const spec = Spectrogram.create({
         // FFT 2048 + Hann : bon compromis précision fréquentielle (bourdon
         // 50 Hz, vent) / réactivité. Échelle log lisible dans le bas du
@@ -1131,12 +1139,14 @@ export default function WaveformPlayer({
         windowFunc: 'hann',
         scale: 'logarithmic',
         frequencyMin: 20,
-        frequencyMax: buffer.sampleRate / 2,
+        frequencyMax: Math.min(20000, buffer.sampleRate / 2),
         splitChannels: true,
-        height: ws.getWrapper().clientHeight || 96,
-        labels: true,
-        labelsBackground: v('--bg', '#101512'),
-        labelsColor: v('--text-faint', '#8a9a8a'),
+        height: perChannel,
+        // Étiquettes du plugin désactivées : leur nombre dépend de la
+        // hauteur (hauteur/256×5) et l'échelle s'arrête alors avant le haut
+        // (7,3 kHz pour 120 px). Une échelle maison, plus bas, garantit des
+        // graduations rondes de 20 Hz à 20 kHz quelle que soit la hauteur.
+        labels: false,
         colorMap: spectroColorMap(theme),
         useWebWorker: true,
       });
@@ -1144,15 +1154,80 @@ export default function WaveformPlayer({
       // déclenche onInit : abonnements aux redessins et premier rendu. Sans
       // lui, le plugin reste hors du DOM et muet.
       ws.registerPlugin(spec);
-      // Le wrapper du plugin est en flux : superposition absolue au canvas de
-      // la forme d'onde (elle-même invisible dans ce mode).
+      // Superposition absolue sous la bande de la règle de temps (24 px),
+      // avec la hauteur exacte des voies empilées — sinon la deuxième voie
+      // est rognée par le débordement masqué du conteneur.
       const w = (spec as unknown as { wrapper?: HTMLElement }).wrapper;
       if (w) {
         w.style.position = 'absolute';
-        w.style.top = '0';
+        w.style.top = '24px';
         w.style.left = '0';
         w.style.width = '100%';
-        w.style.height = '100%';
+        w.style.height = `${channels * perChannel}px`;
+        // Échelle de fréquences maison : colonne opaque + graduations rondes
+        // (20 Hz → 20 kHz) réparties en échelle log sur chaque voie, avec
+        // bornage pour rester lisibles aux extrémités.
+        const freqMax = Math.min(20000, buffer.sampleRate / 2);
+        const scaleCol = document.createElement('div');
+        scaleCol.style.cssText = [
+          'position:absolute',
+          'left:0',
+          'top:0',
+          'width:55px',
+          'height:100%',
+          'z-index:9',
+          `background:${v('--bg', '#101512')}`,
+          'pointer-events:none',
+        ].join(';');
+        w.appendChild(scaleCol);
+        for (let ch = 0; ch < channels; ch++) {
+          for (const freq of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+            if (freq > freqMax + 1e-6) continue;
+            const frac = 1 - Math.log10(freq / 20) / Math.log10(freqMax / 20);
+            const px = Math.min(
+              ch * perChannel + perChannel - 8,
+              Math.max(ch * perChannel + 8, ch * perChannel + frac * perChannel),
+            );
+            const tick = document.createElement('div');
+            tick.textContent = freq >= 1000 ? `${freq / 1000} kHz` : `${freq} Hz`;
+            tick.style.cssText = [
+              'position:absolute',
+              'right:6px',
+              `top:${px.toFixed(1)}px`,
+              'transform:translateY(-50%)',
+              'z-index:10',
+              'font-size:10px',
+              'font-variant-numeric:tabular-nums',
+              `color:${v('--text-faint', '#8a9a8a')}`,
+              'pointer-events:none',
+            ].join(';');
+            scaleCol.appendChild(tick);
+          }
+        }
+        // Marquage des voies (stéréo et au-delà) : G en haut, D dessous ;
+        // inutile en mono.
+        const channelTags = ['G', 'D', '3', '4', '5', '6'];
+        if (channels > 1) {
+          for (let i = 0; i < channels && i < channelTags.length; i++) {
+            const tag = document.createElement('div');
+            tag.textContent = channelTags[i];
+            tag.style.cssText = [
+              'position:absolute',
+              'left:62px',
+              `top:${(((i + 0.5) / channels) * 100).toFixed(2)}%`,
+              'transform:translateY(-50%)',
+              'z-index:10',
+              'font-size:10px',
+              'font-weight:600',
+              `color:${v('--text-soft', '#a8b3a5')}`,
+              'background:rgba(0,0,0,0.35)',
+              'padding:1px 6px',
+              'border-radius:8px',
+              'pointer-events:none',
+            ].join(';');
+            w.appendChild(tag);
+          }
+        }
       }
       spectroRef.current = spec;
     };
