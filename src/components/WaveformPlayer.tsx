@@ -517,6 +517,9 @@ export default function WaveformPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
   const [vZoom, setVZoom] = useState(1);
+  // Densité d'affichage en temps réel : échantillons par pixel écran. Repère
+  // pour régler FILL_SAMPLES_PER_PX (bascule aire remplie / courbe).
+  const [samplesPerPx, setSamplesPerPx] = useState<number | null>(null);
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
@@ -535,6 +538,9 @@ export default function WaveformPlayer({
   const splitterRef = useRef<ChannelSplitterNode | null>(null);
   const ctxStateOffRef = useRef<(() => void) | null>(null);
   const peaksRef = useRef<Float32Array[]>([]);
+  // Nombre d'échantillons PCM réellement tracés (décodage réel ou PCM de
+  // fond) : sert à la mesure d'échantillons par pixel.
+  const pcmSamplesRef = useRef<number | null>(null);
   const appliedGainRef = useRef(1);
 
   const [loopOn, setLoopOn] = useState(loopRegion);
@@ -814,6 +820,8 @@ export default function WaveformPlayer({
             // Source introuvable au stat : pas de cache, l'affichage reste bon.
           }
           setBusyLabel(null);
+          // Ici, wavesurfer a décodé le fichier lui-même : data est le PCM.
+          pcmSamplesRef.current = data.length;
         }
         // Décodage du PCM réel en tâche de fond quand l'affichage vient du
         // cache de pics : à fort zoom, le tracé passe des crêtes du cache
@@ -839,6 +847,7 @@ export default function WaveformPlayer({
                 chans.push(new Float32Array(pcm.getChannelData(c)));
               }
               peaksRef.current = chans;
+              pcmSamplesRef.current = pcm.length;
               // wavesurfer garde son propre buffer décodé (les crêtes du
               // cache) : zoom, redimensionnement et redessins internes
               // repartent de lui. On le remplace par le PCM pour que tous
@@ -852,6 +861,7 @@ export default function WaveformPlayer({
               } as unknown as AudioBuffer;
               appliedGainRef.current = 0;
               renderScaled();
+              updateSamplesPerPx();
             } catch {
               // Décodage impossible : le tracé reste sur les crêtes du cache.
             }
@@ -935,6 +945,7 @@ export default function WaveformPlayer({
     splitterRef.current = null;
     setAnalysers([]);
     peaksRef.current = [];
+    pcmSamplesRef.current = null;
     appliedGainRef.current = 1;
     setBusyLabel(null);
     if (nodesRef.current) {
@@ -1013,6 +1024,35 @@ export default function WaveformPlayer({
       cancelled = true;
     };
   }, [outputDeviceId]);
+
+  /**
+   * Mesure en temps réel de la densité d'affichage : échantillons PCM tracés
+   * par pixel écran (largeur défilante en pixels périphérique). Repère pour
+   * régler FILL_SAMPLES_PER_PX ; null tant que le PCM n'est pas connu.
+   */
+  const updateSamplesPerPx = useCallback(() => {
+    const ws = wsRef.current;
+    const scroll = ws && getScrollContainer(ws);
+    const samples = pcmSamplesRef.current;
+    if (!ws || !scroll) return;
+    const totalPx = scroll.scrollWidth * (window.devicePixelRatio || 1);
+    setSamplesPerPx(totalPx > 0 && samples ? samples / totalPx : null);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) {
+      setSamplesPerPx(null);
+      return;
+    }
+    updateSamplesPerPx();
+    const ws = wsRef.current;
+    const unZoom = ws?.on('zoom', updateSamplesPerPx);
+    window.addEventListener('resize', updateSamplesPerPx);
+    return () => {
+      unZoom?.();
+      window.removeEventListener('resize', updateSamplesPerPx);
+    };
+  }, [ready, updateSamplesPerPx]);
 
   /**
    * Redessine la forme d'onde avec le gain d'écoute et le zoom vertical
@@ -1293,11 +1333,22 @@ export default function WaveformPlayer({
             </div>
           )}
         </div>
-        <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
-          Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
-          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
-          zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
-          Alt + clic : réinitialiser les zooms.
+        <p className="text-xs flex items-baseline gap-3" style={{ color: 'var(--text-faint)' }}>
+          <span>
+            Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
+            la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). Molette :
+            zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
+            Alt + clic : réinitialiser les zooms.
+          </span>
+          <span
+            className="tabular-nums shrink-0 ml-auto"
+            title="Échantillons tracés par pixel écran (bascule aire remplie / courbe)"
+            style={{ color: 'var(--text-soft)' }}
+          >
+            {samplesPerPx != null
+              ? `${samplesPerPx >= 10 ? samplesPerPx.toFixed(1) : samplesPerPx.toFixed(2)} éch./px`
+              : '… éch./px'}
+          </span>
         </p>
       </div>
       <div
