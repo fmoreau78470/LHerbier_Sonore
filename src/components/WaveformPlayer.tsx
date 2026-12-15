@@ -270,21 +270,35 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
       // Crêtes du cache REAPER : paires [max, min] par bucket.
       const m = n >> 1;
       const bucketPx = width / m;
-      if (bucketPx >= 2) {
-        // Zoom profond : un segment vertical par bucket (résolution du cache).
+      if (bucketPx < 1) {
+        // Vue ajustée : plusieurs buckets par colonne — agrégation min/max
+        // par pixel avant tracé, sinon les buckets intermédiaires d'une
+        // colonne sont perdus et l'enveloppe paraît hachée (aliasing).
+        const top = new Float32Array(width);
+        const bottom = new Float32Array(width);
         for (let b = 0; b < m; b++) {
-          const x = Math.round(b * bucketPx + bucketPx / 2) + 0.5;
-          const yMax = Math.round(center - data[b * 2] * amp);
-          const yMin = Math.round(center - data[b * 2 + 1] * amp);
-          ctx.moveTo(x, yMax);
-          ctx.lineTo(x, yMin);
+          const hi = data[b * 2];
+          const lo = data[b * 2 + 1];
+          const px0 = Math.min(width - 1, Math.floor(b * bucketPx));
+          const px1 = Math.min(width, Math.max(px0 + 1, Math.floor((b + 1) * bucketPx)));
+          for (let px = px0; px < px1; px++) {
+            if (hi > top[px]) top[px] = hi;
+            if (lo < bottom[px]) bottom[px] = lo;
+          }
         }
+        ctx.moveTo(0, Math.round(center - top[0] * amp));
+        for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
+        for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
       } else {
-        // Vue ajustée : contour de l'enveloppe des buckets.
-        ctx.moveTo(0, Math.round(center - data[0] * amp));
-        for (let b = 1; b < m; b++) ctx.lineTo(b * bucketPx, Math.round(center - data[b * 2] * amp));
+        // Zoom profond : chaque bucket couvre au moins un pixel — contour
+        // continu de l'enveloppe (barres verticales reliées, façon REAPER
+        // à la résolution de son cache).
+        ctx.moveTo(0.5, Math.round(center - data[0] * amp));
+        for (let b = 1; b < m; b++) {
+          ctx.lineTo(Math.round(b * bucketPx) + 0.5, Math.round(center - data[b * 2] * amp));
+        }
         for (let b = m - 1; b >= 0; b--) {
-          ctx.lineTo(b * bucketPx, Math.round(center - data[b * 2 + 1] * amp));
+          ctx.lineTo(Math.round(b * bucketPx) + 0.5, Math.round(center - data[b * 2 + 1] * amp));
         }
       }
     } else if (n >= width) {
