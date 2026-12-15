@@ -236,6 +236,61 @@ const ZOOM_STEP = 1.25;
 const MAX_V_ZOOM = 16;
 
 /**
+ * Tracé façon REAPER : ligne continue reliant les échantillons. Hors zoom
+ * profond, contour de l'enveloppe min/max par pixel ; en zoom profond,
+ * polyligne posant chaque échantillon. La couleur du trait est celle posée
+ * par wavesurfer sur le contexte : couleur onde pour la passe principale,
+ * couleur de progression pour la passe clippée sur la partie lue.
+ */
+function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasRenderingContext2D) {
+  const width = ctx.canvas.width;
+  const height = ctx.canvas.height;
+  const color = String(ctx.fillStyle);
+  ctx.clearRect(0, 0, width, height);
+  if (width === 0 || height === 0) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  const band = height / channels.length;
+  for (let ch = 0; ch < channels.length; ch++) {
+    const data = channels[ch];
+    const n = data.length;
+    if (n === 0) continue;
+    const center = band * (ch + 0.5);
+    const amp = band / 2 - 1;
+    ctx.beginPath();
+    if (n >= width) {
+      const top = new Float32Array(width);
+      const bottom = new Float32Array(width);
+      for (let px = 0; px < width; px++) {
+        const s0 = Math.floor((px / width) * n);
+        const s1 = Math.max(s0 + 1, Math.floor(((px + 1) / width) * n));
+        let max = 0;
+        let min = 0;
+        for (let i = s0; i < s1; i++) {
+          const v = data[i];
+          if (v > max) max = v;
+          if (v < min) min = v;
+        }
+        top[px] = max;
+        bottom[px] = min;
+      }
+      ctx.moveTo(0, center - top[0] * amp);
+      for (let px = 1; px < width; px++) ctx.lineTo(px, center - top[px] * amp);
+      for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, center - bottom[px] * amp);
+    } else {
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1 || 1)) * width;
+        const y = center - data[i] * amp;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+}
+
+/**
  * Contexte audio partagé de l'application : le gain d'écoute est appliqué
  * ici, en amont de la sortie, indépendamment du volume du périphérique.
  */
@@ -482,9 +537,8 @@ export default function WaveformPlayer({
         waveColor: colors.wave,
         progressColor: colors.progress,
         cursorColor: colors.cursor,
-        barWidth: 2,
-        barGap: 1,
-        barRadius: 2,
+        // Tracé façon REAPER : ligne reliant les échantillons, pas de barres.
+        renderFunction: drawWaveformLine,
         // Seek géré localement (écouteur clic sur le wrapper, plus bas) :
         // l'interaction native cherche en double et entre en course avec la
         // logique de boucle de région.
