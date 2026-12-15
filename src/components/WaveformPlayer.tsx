@@ -245,10 +245,13 @@ const MAX_V_ZOOM = 16;
 /**
  * Densité d'échantillons par pixel en dessous de laquelle l'aire remplie
  * cède la place à la courbe reliant les échantillons (zoom profond).
+ * Réglable en direct depuis l'interface (saisie persistée) :
+ * fillSamplesPerPx porte la valeur courante, DEFAULT le point de départ.
  * 0,5 = l'aire remplie persiste jusqu'à deux pixels par échantillon ;
  * 1 = bascule dès qu'il y a moins d'un échantillon par pixel.
  */
-const FILL_SAMPLES_PER_PX = 0.5;
+const FILL_SAMPLES_PER_PX_DEFAULT = 0.5;
+let fillSamplesPerPx = FILL_SAMPLES_PER_PX_DEFAULT;
 
 /**
  * Tracé façon REAPER : enveloppe min/max dessinée en aire remplie (vue
@@ -337,7 +340,7 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
         }
         fillEnvelope(top, bottom, center, amp);
       }
-    } else if (n >= width * FILL_SAMPLES_PER_PX) {
+    } else if (n >= width * fillSamplesPerPx) {
       // Échantillons bruts, assez denses : enveloppe min/max par pixel,
       // aire pleine.
       const top = new Float32Array(width);
@@ -518,8 +521,12 @@ export default function WaveformPlayer({
   const [totalTime, setTotalTime] = useState(0);
   const [vZoom, setVZoom] = useState(1);
   // Densité d'affichage en temps réel : échantillons par pixel écran. Repère
-  // pour régler FILL_SAMPLES_PER_PX (bascule aire remplie / courbe).
+  // pour régler le seuil de bascule aire remplie / courbe.
   const [samplesPerPx, setSamplesPerPx] = useState<number | null>(null);
+  // Seuil de bascule, saisissable pour essais (persisté entre les sessions).
+  const [fillSpp, setFillSpp] = useState<string>(
+    () => localStorage.getItem('herbier.fillSpp') ?? String(FILL_SAMPLES_PER_PX_DEFAULT),
+  );
   // Débogage du cache de pics : fenêtre d'attente et durée des opérations.
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   // Gain d'écoute conservé entre les montages (réparations) et les sessions.
@@ -1100,6 +1107,22 @@ export default function WaveformPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorDb, vZoom, ready]);
 
+  // Application du seuil saisissable : variable du module + persistance,
+  // puis redessin avec le nouveau seuil (la valeur saisie est ignorée si
+  // elle n'est pas un nombre positif).
+  useEffect(() => {
+    const v = Number(fillSpp.replace(',', '.'));
+    if (Number.isFinite(v) && v > 0 && v <= 100) {
+      fillSamplesPerPx = v;
+      localStorage.setItem('herbier.fillSpp', String(v));
+    }
+    if (!ready) return;
+    appliedGainRef.current = 0;
+    const timer = window.setTimeout(renderScaled, 60);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fillSpp, ready]);
+
   /**
    * Zoom horizontal d'un facteur donné, ancré au pointeur de lecture : la tête
    * garde sa position à l'écran (si elle est visible), sinon elle est centrée.
@@ -1340,15 +1363,25 @@ export default function WaveformPlayer({
             zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette : zoom vertical ;
             Alt + clic : réinitialiser les zooms.
           </span>
-          <span
-            className="tabular-nums shrink-0 ml-auto"
-            title="Échantillons tracés par pixel écran (bascule aire remplie / courbe)"
+          <label
+            className="shrink-0 flex items-baseline gap-1 ml-auto"
+            title="Seuil de bascule aire remplie / courbe, en échantillons par pixel (persisté)"
             style={{ color: 'var(--text-soft)' }}
           >
-            {samplesPerPx != null
-              ? `${samplesPerPx >= 10 ? samplesPerPx.toFixed(1) : samplesPerPx.toFixed(2)} éch./px`
-              : '… éch./px'}
-          </span>
+            Seuil
+            <input
+              className="input tabular-nums"
+              inputMode="decimal"
+              value={fillSpp}
+              onChange={(e) => setFillSpp(e.target.value)}
+              style={{ width: 64, padding: '1px 6px', fontSize: 12 }}
+            />
+            <span className="tabular-nums" style={{ color: 'var(--text-faint)' }}>
+              {samplesPerPx != null
+                ? `· actuel ${samplesPerPx >= 10 ? samplesPerPx.toFixed(1) : samplesPerPx.toFixed(2)} éch./px`
+                : ''}
+            </span>
+          </label>
         </p>
       </div>
       <div
