@@ -1327,6 +1327,30 @@ fn patch_webview_audio_permission() {
     let _ = std::fs::write(&path, out);
 }
 
+/// Ouvre une URL (page des versions sur GitHub) dans le navigateur par
+/// défaut, quelle que soit la plateforme.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    // Garde-fou : n'autoriser que http(s), jamais un exécutable local.
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!("URL non autorisée : {}", url));
+    }
+    #[cfg(windows)]
+    let program = "cmd";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    let mut cmd = new_command(program);
+    #[cfg(windows)]
+    cmd.args(["/C", "start", "", &url]);
+    #[cfg(not(windows))]
+    cmd.arg(&url);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Ouverture du navigateur impossible : {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     patch_webview_audio_permission();
@@ -1354,7 +1378,8 @@ pub fn run() {
             export_region,
             rename_source,
             copy_source,
-            read_source_tags
+            read_source_tags,
+            open_url
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de L'Herbier sonore");

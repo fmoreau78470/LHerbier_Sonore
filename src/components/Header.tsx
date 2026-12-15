@@ -1,19 +1,30 @@
 import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
+
+import { RELEASES_URL, checkForUpdate, type UpdateInfo } from '../utils/updates';
 
 interface HeaderProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenHelp: () => void;
 }
 
-export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderProps) {
+export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHelp }: HeaderProps) {
   const isDark = theme === 'dark';
   // Version lue de tauri.conf.json (API Tauri) ; vide tant que non chargée.
   const [version, setVersion] = useState('');
+  // Mise à jour disponible (vérification GitHub au démarrage, au plus une
+  // fois par 24 h), sinon null.
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   useEffect(() => {
     getVersion()
-      .then((v) => setVersion(v))
+      .then((v) => {
+        setVersion(v);
+        return checkForUpdate(v);
+      })
+      .then((info) => setUpdate(info))
       .catch(() => {});
   }, []);
   return (
@@ -22,19 +33,13 @@ export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderP
       style={{ borderColor: 'var(--border)', background: 'var(--bg-elev)' }}
     >
       <div className="flex items-center gap-3">
-        <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-          <path
-            d="M13 22c0-7 2-12 9-16-1 9-3 14-9 16Z"
-            fill="var(--accent)"
-            opacity="0.85"
-          />
-          <path
-            d="M13 22C10 16 7 13 3 12c2 7 5 9 10 10Z"
-            fill="var(--accent)"
-            opacity="0.55"
-          />
-          <path d="M13 22v2" stroke="var(--accent-strong)" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
+        <img
+          src={`${import.meta.env.BASE_URL}${isDark ? 'logo-sombre.png' : 'logo-clair.png'}`}
+          width="30"
+          height="30"
+          alt=""
+          className="rounded-md"
+        />
         <div>
           <h1 className="text-base font-semibold leading-tight">
             L&rsquo;Herbier sonore
@@ -51,6 +56,26 @@ export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderP
                 v{version}
               </span>
             )}
+            {update && (
+              <button
+                className="ml-2 text-[10px] font-normal px-1.5 py-0.5 rounded"
+                style={{
+                  color: 'var(--accent-strong)',
+                  border: '1px solid var(--accent)',
+                  background: 'var(--accent-soft)',
+                  verticalAlign: '2px',
+                }}
+                title={
+                  `Version ${update.latestVersion} disponible — ouvrir la page des versions` +
+                  (update.notes ? `\n${update.notes}` : '')
+                }
+                onClick={() => {
+                  void invoke('open_url', { url: RELEASES_URL }).catch(() => {});
+                }}
+              >
+                Mise à jour {update.latestVersion}
+              </button>
+            )}
           </h1>
           <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
             Écouter, découper, cataloguer — atelier d&rsquo;écoute non destructif
@@ -58,6 +83,24 @@ export default function Header({ theme, onToggleTheme, onOpenSettings }: HeaderP
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <button
+          className="btn"
+          onClick={onOpenHelp}
+          title="Mode d'emploi"
+          aria-label="Mode d'emploi"
+          style={{ display: 'flex', alignItems: 'center', padding: '6px 10px' }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.2" stroke="var(--text)" strokeWidth="1.7" />
+            <path
+              d="M9.6 9.2a2.5 2.5 0 1 1 3.4 2.33c-.8.32-1 .9-1 1.72v.35"
+              stroke="var(--text)"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+            />
+            <circle cx="12" cy="16.9" r="1.15" fill="var(--text)" />
+          </svg>
+        </button>
         <button
           className="btn"
           onClick={onOpenSettings}

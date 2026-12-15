@@ -5,6 +5,7 @@ import FileList from './components/FileList';
 import WaveformPlayer, { type RegionSelection } from './components/WaveformPlayer';
 import CatalogPanel from './components/CatalogPanel';
 import SettingsModal from './components/SettingsModal';
+import HelpModal from './components/HelpModal';
 import type { AudioLevels, AudioMetadata, FileEntry, OutputFormat } from './types';
 import { formatDuration } from './utils/ucsHelpers';
 
@@ -25,6 +26,7 @@ export default function App() {
   /** Racine de la bibliothèque UCS (Paramètres), partagée au panneau d'export. */
   const [ucsRoot, setUcsRoot] = useState(() => localStorage.getItem('herbier.ucsRoot') ?? '');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   /** Format de sortie (Paramètres) ; partagé au panneau pour l'extension du nom final. */
   const [outputFormat, setOutputFormat] = useState<OutputFormat>(
     () => (localStorage.getItem('herbier.outputFormat') as OutputFormat) || 'source',
@@ -208,6 +210,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
       <div className="flex flex-1 min-h-0 gap-3 p-3">
         <FileList
@@ -331,6 +334,7 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
         />
       )}
+      {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
     </div>
   );
 }

@@ -176,3 +176,86 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Mode d'emploi (HelpModal) : rendu du markdown de public/mode-emploi.md */
+.help-doc {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-soft);
+}
+.help-doc h1 {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 4px 0 8px;
+}
+.help-doc h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 18px 0 6px;
+}
+.help-doc h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 14px 0 4px;
+}
+.help-doc p,
+.help-doc ul,
+.help-doc ol,
+.help-doc table,
+.help-doc blockquote {
+  margin: 6px 0;
+}
+.help-doc ul,
+.help-doc ol {
+  padding-left: 20px;
+}
+.help-doc li {
+  margin: 2px 0;
+}
+.help-doc strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.help-doc a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+.help-doc code {
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: var(--accent-strong);
+}
+.help-doc hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+.help-doc blockquote {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 6px 6px 0;
+  padding: 6px 10px;
+}
+.help-doc table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.help-doc th,
+.help-doc td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.help-doc th {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}

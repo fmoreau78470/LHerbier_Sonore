@@ -1,8 +1,12 @@
+<p align="center"><img src="public/logo-clair.png" width="120" alt="Logo L&rsquo;Herbier sonore"></p>
+
 # L'Herbier sonore
 
 Application desktop légère et multiplateforme (Windows, macOS) pour **écouter, découper, normaliser, cataloguer et archiver** ses propres enregistrements audio selon le standard **UCS (Universal Category System)**, en français.
 
 Esprit d'atelier d'écoute soigné, simple et **non destructif** : les fichiers originaux ne sont jamais modifiés ; chaque extrait validé est exporté vers un dossier cible.
+
+**[Mode d'emploi complet](public/mode-emploi.md)** — le guide d'utilisation, aussi consultable dans l'application (bouton « ? » de l'en-tête).
 
 ---
 
@@ -153,6 +157,12 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.18 — Mode d'emploi, vérification des mises à jour, logo (15 décembre 2026)
+
+- **Mode d'emploi intégré** : le guide complet vit dans `public/mode-emploi.md` — source unique, servi en local par l'application (copié dans `dist/` au build) et rendu tel quel par GitHub, lié depuis le README. Bouton **« ? »** dans l'en-tête : une modale charge ce fichier et le rend avec un petit convertisseur markdown maison (`src/utils/markdown.ts`, HTML d'abord échappé — aucune injection possible), stylé pour les deux thèmes (`src/components/HelpModal.tsx`, styles `.help-doc` dans `index.css`). Fermeture par Échap ou clic hors de la modale, rendu mis en cache pour la session.
+- **Vérification des mises à jour** (`src/utils/updates.ts`) : au démarrage, la dernière version publiée est lue sur l'API GitHub Releases du dépôt (comparaison semver, vérification au plus une fois par 24 h — horodatage `herbier.lastUpdateCheck` en localStorage). Si une version plus récente existe, un badge **« Mise à jour vX.Y.Z »** apparaît dans l'en-tête à côté du numéro de version, avec la première ligne des notes en info-bulle ; un clic ouvre la page des versions dans le navigateur par défaut via la nouvelle commande Rust `open_url` (`src-tauri/src/lib.rs`, réutilise le lancement masqué `CREATE_NO_WINDOW` et refuse toute URL non http(s)). Rien n'est téléchargé ni installé automatiquement.
+- **Logo et icônes** : nouveau visuel feuille + forme d'onde en versions claire (fond crème) et sombre (fond noir). Jeu d'icônes Tauri entièrement régénéré depuis la version sombre (`tauri icon` : `icon.ico`, `icon.png`, `icon.icns`, toutes tailles, logos Windows Store, Android, iOS). L'en-tête affiche le logo (30 px, coins arrondis) dans la version correspondant au thème ; le README s'ouvre sur la version claire (`public/logo-clair.png`).
 
 ### 0.1.17 — Console ffmpeg masquée, version affichée dans le header (15 décembre 2026)
 
