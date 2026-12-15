@@ -294,18 +294,23 @@ export default function App() {
             </div>
           )}
         </main>
-        <CatalogPanel
-          exportPath={sourcePath ?? audioPath}
-          durationSec={metadata?.durationSec ?? null}
-          region={region}
-          outputFormat={outputFormat}
-          ucsRoot={ucsRoot}
-          onProcessed={markProcessed}
-          onRenamed={(newPath) => {
-            refreshRef.current?.();
-            void loadFile(newPath);
-          }}
-        />
+        {/* Colonne de droite : rack de sortie replié (porté par WaveformPlayer)
+            au-dessus du panneau de catalogage */}
+        <div className="shrink-0 flex flex-col gap-3 min-h-0 [&>aside]:flex-1">
+          <div id="rack-host" />
+          <CatalogPanel
+            exportPath={sourcePath ?? audioPath}
+            durationSec={metadata?.durationSec ?? null}
+            region={region}
+            outputFormat={outputFormat}
+            ucsRoot={ucsRoot}
+            onProcessed={markProcessed}
+            onRenamed={(newPath) => {
+              refreshRef.current?.();
+              void loadFile(newPath);
+            }}
+          />
+        </div>
       </div>
       {settingsOpen && (
         <SettingsModal

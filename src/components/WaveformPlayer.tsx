@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.esm.js';
 import Spectrogram from 'wavesurfer.js/dist/plugins/spectrogram.esm.js';
@@ -634,6 +635,12 @@ export default function WaveformPlayer({
   // Libellés des voies au-dessus des barres : G / D en stéréo, numéros au-delà.
   const channelLabels =
     analysers.length === 2 ? ['G', 'D'] : analysers.length > 2 ? analysers.map((_, i) => String(i + 1)) : [];
+  // Emplacement du rack horizontal, réservé par App au-dessus de l'en-tête
+  // du fichier : le rack y est transporté par portail.
+  const [rackHost, setRackHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setRackHost(document.getElementById('rack-host'));
+  }, []);
   const hpfNodeRef = useRef<BiquadFilterNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
@@ -1713,7 +1720,34 @@ export default function WaveformPlayer({
 
 
   return (
-    <section className="flex gap-4 p-4 panel">
+    <>
+      {rackHost &&
+        createPortal(
+          <OutputPanel
+            monitorDb={monitorDb}
+            onMonitorChange={setMonitorDb}
+            monitorHighPassHz={monitorHighPassHz}
+            onMonitorHighPassChange={setMonitorHighPassHz}
+            monitorNorm={monitorNorm}
+            onMonitorNormChange={setMonitorNorm}
+            monitorNormTargetDb={normTargetDb}
+            onMonitorNormTargetChange={(db) => {
+              if (monitorNorm === 'lufs') setNormTargetLufs(db);
+              else setNormTargetDbfs(db);
+            }}
+            normGainDb={normGainDb}
+            normOnRegion={!!selRange}
+            monitorDisabled={monitorNorm !== 'off'}
+            outputDeviceId={outputDeviceId}
+            onOutputDeviceChange={setOutputDeviceId}
+            sinkError={sinkError}
+            floating={rackFloating}
+            peakDbfs={levels?.peakDbfs ?? null}
+            lufsI={levels?.lufsI ?? null}
+          />,
+          rackHost,
+        )}
+      <section className="flex gap-4 p-4 panel">
       <div className="flex-1 min-w-0 flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <TransportButton
@@ -1831,33 +1865,7 @@ export default function WaveformPlayer({
           zoom vertical ; Alt + clic : réinitialiser les zooms.
         </p>
       </div>
-      <div
-        className="flex flex-col items-center gap-2 shrink-0 py-1"
-        style={{ borderLeft: '1px solid var(--border)', paddingLeft: 16 }}
-      >
-        <OutputPanel
-          monitorDb={monitorDb}
-          onMonitorChange={setMonitorDb}
-          monitorHighPassHz={monitorHighPassHz}
-          onMonitorHighPassChange={setMonitorHighPassHz}
-          monitorNorm={monitorNorm}
-          onMonitorNormChange={setMonitorNorm}
-          monitorNormTargetDb={normTargetDb}
-          onMonitorNormTargetChange={(db) => {
-            if (monitorNorm === 'lufs') setNormTargetLufs(db);
-            else setNormTargetDbfs(db);
-          }}
-          normGainDb={normGainDb}
-          normOnRegion={!!selRange}
-          monitorDisabled={monitorNorm !== 'off'}
-          outputDeviceId={outputDeviceId}
-          onOutputDeviceChange={setOutputDeviceId}
-          sinkError={sinkError}
-          floating={rackFloating}
-          peakDbfs={levels?.peakDbfs ?? null}
-          lufsI={levels?.lufsI ?? null}
-        />
-      </div>
     </section>
+    </>
   );
 }

@@ -466,7 +466,7 @@ export default function SettingsModal({
             Rack flottant et repliable
           </label>
           <p className="text-xs mt-1" style={{ color: 'var(--text-faint)' }}>
-            Détache le rack de la colonne de lecture : palette déplaçable par la poignée ⠿,
+            Détache le rack de la zone d&apos;en-tête : bande horizontale déplaçable par la poignée ⠿,
             repliable sur sa barre de titre (▸ / ▾), position mémorisée.
           </p>
         </div>

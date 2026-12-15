@@ -540,6 +540,8 @@ export default function OutputPanel({
 
   // Palette flottante : repli et position mémorisés.
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('herbier.rackCollapsed') === '1');
+  // Rack encastré : déplié tant que la souris le survole.
+  const [hovered, setHovered] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     try {
       const p = JSON.parse(localStorage.getItem('herbier.rackPos') ?? 'null');
@@ -547,7 +549,7 @@ export default function OutputPanel({
     } catch {
       // Position absente ou corrompue : défaut ci-dessous.
     }
-    return { x: Math.max(8, window.innerWidth - 230), y: 96 };
+    return { x: Math.max(8, window.innerWidth - 720), y: 60 };
   });
   const dragRef = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
 
@@ -586,8 +588,12 @@ export default function OutputPanel({
     return () => document.removeEventListener('pointerdown', onDown);
   }, [open, listDevices]);
 
-  const levelsFooter = (
-    <div className="text-xs leading-relaxed text-center py-2 w-full" style={{ borderTop: '1px solid var(--border)' }}>
+  const divider = (
+    <div style={{ width: 1, alignSelf: 'stretch', background: 'var(--border)' }} />
+  );
+
+  const levelsBlock = (
+    <div className="text-[11px] leading-relaxed" style={{ whiteSpace: 'nowrap' }}>
       <div>
         <span style={{ color: 'var(--text-faint)' }}>Peak </span>
         <span className="tabular-nums">{peakDbfs != null ? `${peakDbfs.toFixed(1)} dBFS` : '…'}</span>
@@ -599,24 +605,14 @@ export default function OutputPanel({
     </div>
   );
 
-  const rackBody = (
+  // Corps du rack, en ligne : HPF à gauche, normalisation au centre, volume à
+  // droite (les vu-mètres, eux, restent à côté de la forme d'onde).
+  const knobRow = (
     <>
-      {sinkError && (
-        <div className="text-[10px] px-2" style={{ color: 'var(--danger)', padding: '4px 8px' }}>
-          {sinkError}
-        </div>
-      )}
-      <div style={{ borderTop: '1px solid var(--border)', width: '100%' }} className="py-2 flex justify-center">
-        <LevelKnob valueDb={monitorDb} onChange={onMonitorChange} disabled={monitorDisabled} />
-      </div>
-      <div style={{ borderTop: '1px solid var(--border)', width: '100%' }} className="py-2 flex justify-center">
-        <HpfKnob valueHz={monitorHighPassHz} onChange={onMonitorHighPassChange} />
-      </div>
-      <div
-        style={{ borderTop: '1px solid var(--border)', width: '100%' }}
-        className="py-2 flex flex-col items-center gap-1"
-      >
-        <div className="flex justify-center gap-3">
+      <HpfKnob valueHz={monitorHighPassHz} onChange={onMonitorHighPassChange} />
+      {divider}
+      <div className="flex flex-col items-center gap-1">
+        <div className="flex items-start gap-2">
           <NormModeKnob value={monitorNorm} onChange={onMonitorNormChange} />
           <NormTargetKnob valueDb={monitorNormTargetDb} onChange={onMonitorNormTargetChange} mode={monitorNorm} />
         </div>
@@ -636,7 +632,8 @@ export default function OutputPanel({
           </span>
         )}
       </div>
-      {levelsFooter}
+      {divider}
+      <LevelKnob valueDb={monitorDb} onChange={onMonitorChange} disabled={monitorDisabled} />
     </>
   );
 
@@ -646,8 +643,6 @@ export default function OutputPanel({
       onClick={() => setOpen((o) => !o)}
       title={selected ? selected.name : 'Choisir le périphérique de sortie'}
       style={{
-        flex: 1,
-        minWidth: 0,
         padding: '4px 8px',
         background: 'transparent',
         border: 'none',
@@ -658,11 +653,18 @@ export default function OutputPanel({
         overflow: 'hidden',
         textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
+        maxWidth: 120,
       }}
     >
       {headerLabel} ▾
     </button>
   );
+
+  const sinkErrorBlock = sinkError ? (
+    <div className="text-[10px]" style={{ color: 'var(--danger)', maxWidth: 220, lineHeight: 1.3 }}>
+      {sinkError}
+    </div>
+  ) : null;
 
   const deviceMenu = open ? (
     <div
@@ -670,9 +672,9 @@ export default function OutputPanel({
       style={{
         position: 'absolute',
         top: '100%',
-        right: 0,
+        left: 0,
         minWidth: 260,
-        zIndex: 60,
+        zIndex: 90,
         maxHeight: 260,
         overflowY: 'auto',
         padding: 4,
@@ -725,8 +727,8 @@ export default function OutputPanel({
     </div>
   ) : null;
 
-  // Palette flottante : fixée à l'écran, déplaçable par la poignée, repliable
-  // sur sa seule barre de titre.
+  // Palette flottante : bande horizontale fixée à l'écran, déplaçable par la
+  // poignée, repliable sur sa seule barre de titre.
   if (floating) {
     return (
       <div
@@ -734,7 +736,6 @@ export default function OutputPanel({
           position: 'fixed',
           left: pos.x,
           top: pos.y,
-          width: 200,
           zIndex: 80,
           border: '1px solid var(--border)',
           borderRadius: 6,
@@ -743,13 +744,8 @@ export default function OutputPanel({
         }}
       >
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            background: 'var(--bg-elev)',
-            borderBottom: '1px solid var(--border)',
-            borderRadius: '6px 6px 0 0',
-          }}
+          className="flex items-center gap-2 px-1 py-1"
+          style={{ background: 'var(--bg-elev)', borderBottom: '1px solid var(--border)', borderRadius: '6px 6px 0 0' }}
         >
           <span
             onPointerDown={onGripDown}
@@ -760,43 +756,87 @@ export default function OutputPanel({
           >
             ⠿
           </span>
-          <div ref={wrapRef} style={{ position: 'relative', flex: 1, display: 'flex' }}>
+          <div ref={wrapRef} style={{ position: 'relative', display: 'flex' }}>
             {deviceButton}
             {deviceMenu}
           </div>
+          {sinkErrorBlock}
           <button
             onClick={toggleCollapsed}
             title={collapsed ? 'Déplier le rack' : 'Replier le rack'}
-            style={{ padding: '4px 8px', background: 'transparent', border: 'none', color: 'var(--text-faint)', cursor: 'pointer', fontSize: 11 }}
+            style={{ marginLeft: 'auto', padding: '4px 8px', background: 'transparent', border: 'none', color: 'var(--text-faint)', cursor: 'pointer', fontSize: 11 }}
           >
             {collapsed ? '▸' : '▾'}
           </button>
         </div>
-        {!collapsed && rackBody}
+        {!collapsed && (
+          <div className="flex items-center gap-3 px-3 py-2">
+            {knobRow}
+            {divider}
+            {levelsBlock}
+          </div>
+        )}
       </div>
     );
   }
 
+  // Rack encastré au-dessus de la zone catalogue : une bande repliée compacte
+  // (réglages courants en clair), dépliée en panneau au survol — le panneau
+  // est ancré au bord droit et déborde vers la gauche sur la zone centrale ;
+  // la souris qui quitte la bande ou le panneau le replie.
+  const hpfLabel = monitorHighPassHz > 0 ? `${monitorHighPassHz} Hz` : 'Aucun';
+  const normLabel = monitorNorm === 'off' ? 'Off' : monitorNorm === 'dbfs' ? 'dBFS' : 'LUFS';
+  const volLabel = monitorDb <= -72 ? '−∞' : `${monitorDb > 0 ? '+' : ''}${monitorDb} dB`;
+
   return (
     <div
-      className="flex flex-col items-center"
-      style={{ border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg)', overflow: 'visible' }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{ position: 'relative', border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg)' }}
     >
-      <div
-        ref={wrapRef}
-        style={{
-          position: 'relative',
-          width: '100%',
-          display: 'flex',
-          background: 'var(--bg-elev)',
-          borderBottom: '1px solid var(--border)',
-          borderRadius: '6px 6px 0 0',
-        }}
-      >
-        {deviceButton}
-        {deviceMenu}
+      <div className="flex items-center gap-2 px-2 py-1.5 text-[10px]" style={{ whiteSpace: 'nowrap' }}>
+        <div ref={wrapRef} style={{ position: 'relative', display: 'flex' }}>
+          {deviceButton}
+          {deviceMenu}
+        </div>
+        {sinkErrorBlock}
+        <span style={{ color: 'var(--text-faint)' }}>
+          HPF <span style={{ color: 'var(--text-soft)' }}>{hpfLabel}</span>
+        </span>
+        <span style={{ color: 'var(--text-faint)' }}>
+          NORM <span style={{ color: 'var(--text-soft)' }}>{normLabel}</span>
+        </span>
+        <span style={{ color: 'var(--text-faint)' }}>
+          VOL <span className="tabular-nums" style={{ color: 'var(--text-soft)' }}>{volLabel}</span>
+        </span>
+        <span
+          className="ml-auto"
+          title="Survolez le rack pour le déplier"
+          style={{ color: 'var(--text-faint)', cursor: 'default' }}
+        >
+          ▾
+        </span>
       </div>
-      {rackBody}
+      {hovered && (
+        <div
+          className="flex items-center gap-3 px-3 py-2"
+          style={{
+            position: 'absolute',
+            top: '100%',
+            right: 0,
+            width: 'max-content',
+            zIndex: 70,
+            border: '1px solid var(--border)',
+            borderRadius: 6,
+            background: 'var(--bg)',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.4)',
+          }}
+        >
+          {knobRow}
+          {divider}
+          {levelsBlock}
+        </div>
+      )}
     </div>
   );
 }
