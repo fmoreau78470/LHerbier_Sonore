@@ -127,6 +127,9 @@ export default function CatalogPanel({
   useEffect(() => {
     if (!exportPath || prefilledPathRef.current === exportPath) return;
     prefilledPathRef.current = exportPath;
+    // Changement de fichier : le résultat de l'opération précédente
+    // (renommage, archivage, export) n'a plus de sens ici.
+    setExportStatus(null);
     setIsUcsSource(false);
     const base = exportPath.split(/[\\/]/).pop() ?? '';
     const stem = base.replace(/\.[^.]+$/, '');
@@ -372,6 +375,72 @@ export default function CatalogPanel({
       });
     } catch (err) {
       setExportStatus({ kind: 'err', text: `Échec de l’export : ${String(err)}` });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  /**
+   * Archive une source déjà conforme UCS : copie telle quelle (nom inchangé,
+   * la source est conservée) vers la destination d'archivage — racine UCS +
+   * catégorie de 1er niveau, ou dossier choisi dans une boîte de dialogue.
+   */
+  const archiveFile = async () => {
+    if (!exportPath) {
+      setExportStatus({ kind: 'err', text: 'Chargez d’abord un fichier audio.' });
+      return;
+    }
+    const destination: ExportDestination =
+      localStorage.getItem('herbier.destination') === 'ucs' ? 'ucs' : 'pick';
+    let outputDir: string;
+    if (destination === 'ucs') {
+      if (!ucsRoot) {
+        setExportStatus({
+          kind: 'err',
+          text: 'Renseignez d’abord la racine UCS dans les Paramètres (bouton en haut à droite).',
+        });
+        return;
+      }
+      if (!selectedCat) {
+        setExportStatus({
+          kind: 'err',
+          text: 'Choisissez une catégorie UCS (CatID) pour archiver dans l’arborescence.',
+        });
+        return;
+      }
+      outputDir = `${ucsRoot.replace(/[\\/]+$/, '')}/${sanitizeFileNamePart(
+        selectedCat.category.toUpperCase(),
+      )}`;
+    } else {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const dir = await open({ directory: true, title: 'Dossier d’archivage' });
+      if (typeof dir !== 'string') return;
+      outputDir = dir;
+    }
+    setExporting(true);
+    setExportStatus(null);
+    try {
+      const result = await invoke<{
+        newPath: string;
+        metadataUpdated: boolean;
+        warning: string | null;
+      }>('copy_source', {
+        srcPath: exportPath,
+        destDir: outputDir,
+        // Identifiants du partage d'archive (NAS), réglés dans les Paramètres.
+        username: localStorage.getItem('herbier.nasUser') || null,
+        password: localStorage.getItem('herbier.nasPassword') || null,
+      });
+      onProcessed(exportPath);
+      setExportStatus({
+        kind: result.warning ? 'err' : 'ok',
+        text: result.warning
+          ? `Fichier copié, mais ${result.warning}`
+          : `Fichier archivé (copie) : ${result.newPath}`,
+      });
+      onRenamed?.(result.newPath);
+    } catch (err) {
+      setExportStatus({ kind: 'err', text: `Échec de la copie : ${String(err)}` });
     } finally {
       setExporting(false);
     }
@@ -670,20 +739,36 @@ export default function CatalogPanel({
           </p>
         )}
 
-        <button
-          className="btn btn-primary"
-          onClick={exportRegion}
-          disabled={exporting || !exportPath || !selectedCat}
-          title={
-            isUcsSource
-              ? 'Fichier déjà conforme UCS : il sera renommé sur place (sans réencodage)'
-              : region
-                ? 'Exporter la région sélectionnée'
-                : 'Aucune région tracée : le fichier entier sera exporté'
-          }
-        >
-          {exporting ? 'Export en cours…' : isUcsSource ? 'Renommer le fichier' : 'Exporter l’extrait'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            className="btn btn-primary flex-1"
+            onClick={exportRegion}
+            disabled={exporting || !exportPath || !selectedCat}
+            title={
+              isUcsSource
+                ? 'Fichier déjà conforme UCS : il sera renommé sur place (sans réencodage)'
+                : region
+                  ? 'Exporter la région sélectionnée'
+                  : 'Aucune région tracée : le fichier entier sera exporté'
+            }
+          >
+            {exporting
+              ? 'Export en cours…'
+              : isUcsSource
+                ? 'Renommer le fichier'
+                : 'Exporter l’extrait'}
+          </button>
+          {isUcsSource && (
+            <button
+              className="btn flex-1"
+              onClick={() => void archiveFile()}
+              disabled={exporting || !exportPath}
+              title="Copier le fichier tel quel (nom inchangé, source conservée) vers la destination d’archivage (réglage « destination » des Paramètres)"
+            >
+              Archiver
+            </button>
+          )}
+        </div>
         {exportStatus && (
           <p
             className="text-xs leading-relaxed"

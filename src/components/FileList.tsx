@@ -62,6 +62,10 @@ interface FileListProps {
   processedPaths?: string[];
   /** play : double-clic — charger le fichier et lancer la lecture. */
   onSelect: (file: FileEntry, play?: boolean) => void;
+  /** Réinitialise l'indicateur « traité » d'un fichier (clic sur la coche). */
+  onUnmarkProcessed?: (path: string) => void;
+  /** Réinitialise tous les indicateurs « traité ». */
+  onClearProcessed?: () => void;
   /** Enregistre une fonction de rafraîchissement (re-balayage des dossiers). */
   registerRefresh?: (fn: () => void) => void;
   /** Plus aucun fichier visible (tout effacé, dernier dossier retiré…) :
@@ -73,6 +77,8 @@ export default function FileList({
   selectedPath,
   processedPaths,
   onSelect,
+  onUnmarkProcessed,
+  onClearProcessed,
   registerRefresh,
   onListEmpty,
 }: FileListProps) {
@@ -250,7 +256,18 @@ export default function FileList({
     const base = dot > 0 ? file.name.slice(0, dot) : file.name;
     const ext = dot > 0 ? file.name.slice(dot) : '';
     return (
-      <li key={file.path} className="flex items-center gap-1">
+      <li key={file.path} className="relative flex items-center gap-1">
+        {isProcessed && onUnmarkProcessed && (
+          <button
+            type="button"
+            className="absolute left-1 top-1/2 -translate-y-1/2 shrink-0 text-sm leading-none"
+            style={{ color: 'var(--accent-strong)' }}
+            title="Déjà exporté au moins une fois — cliquer pour réinitialiser"
+            onClick={() => onUnmarkProcessed(file.path)}
+          >
+            ✓
+          </button>
+        )}
         <button
           className="w-full text-left px-2 py-1 rounded-md text-sm min-w-0"
           style={{
@@ -267,15 +284,6 @@ export default function FileList({
               {base}
               {ext && <span style={{ color: isSel ? undefined : 'var(--text-faint)' }}>{ext}</span>}
             </span>
-            {isProcessed && (
-              <span
-                className="shrink-0"
-                style={{ color: 'var(--accent-strong)' }}
-                title="Déjà exporté au moins une fois"
-              >
-                ✓
-              </span>
-            )}
           </span>
         </button>
         {removable && (
@@ -297,11 +305,27 @@ export default function FileList({
     <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
       <div className="flex items-baseline justify-between">
         <span className="label">Fichiers</span>
-        {files.length > 0 && (
-          <span className="text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
-            {files.length}
-          </span>
-        )}
+        <span className="flex items-baseline gap-2">
+          {files.some((f) =>
+            (processedPaths ?? []).some((p) => p.toLowerCase() === f.path.toLowerCase()),
+          ) &&
+            onClearProcessed && (
+              <button
+                type="button"
+                className="text-xs px-1.5 py-0.5 rounded-md"
+                style={{ color: 'var(--text-faint)' }}
+                title="Réinitialiser l'indicateur d'archivage de tous les fichiers marqués"
+                onClick={onClearProcessed}
+              >
+                Effacer ✓
+              </button>
+            )}
+          {files.length > 0 && (
+            <span className="text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
+              {files.length}
+            </span>
+          )}
+        </span>
       </div>
 
       <button

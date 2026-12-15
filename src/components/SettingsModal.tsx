@@ -25,7 +25,8 @@ const FORMATS: { value: OutputFormat; label: string }[] = [
  * - `herbier.destination` : `pick` (demander le dossier à chaque export)
  *   ou `ucs` (arborescence racine/Catégorie) ;
  * - `herbier.outputFormat`, `herbier.normalizeEnabled`, `herbier.normalization`,
- *   `herbier.targetDb`, `herbier.fadeInMs`, `herbier.fadeOutMs`.
+ *   `herbier.targetDb`, `herbier.fadeInMs`, `herbier.fadeOutMs`,
+ *   `herbier.nasUser`, `herbier.nasPassword` (partage d'archive protégé).
  */
 export default function SettingsModal({
   ucsRoot,
@@ -44,6 +45,12 @@ export default function SettingsModal({
   const [targetDb, setTargetDb] = useState(() => localStorage.getItem('herbier.targetDb') ?? '-1');
   const [fadeInMs, setFadeInMs] = useState(() => localStorage.getItem('herbier.fadeInMs') ?? '5');
   const [fadeOutMs, setFadeOutMs] = useState(() => localStorage.getItem('herbier.fadeOutMs') ?? '5');
+  // Identifiants du partage d'archive (NAS) : utilisés seulement si le
+  // déplacement échoue d'abord sans eux. Stockés en clair dans le localStorage.
+  const [nasUser, setNasUser] = useState(() => localStorage.getItem('herbier.nasUser') ?? '');
+  const [nasPassword, setNasPassword] = useState(
+    () => localStorage.getItem('herbier.nasPassword') ?? '',
+  );
 
   const pickRoot = async () => {
     const { open } = await import('@tauri-apps/plugin-dialog');
@@ -110,6 +117,35 @@ export default function SettingsModal({
                     ×
                   </button>
                 )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                <div>
+                  <span className="label">Utilisateur du partage (optionnel)</span>
+                  <input
+                    className="input"
+                    value={nasUser}
+                    placeholder="Laisser vide si aucun"
+                    title="Identifiant pour l’archivage sur un partage protégé (NAS). Stocké en clair dans ce profil."
+                    onChange={(e) => {
+                      setNasUser(e.target.value);
+                      localStorage.setItem('herbier.nasUser', e.target.value);
+                    }}
+                  />
+                </div>
+                <div>
+                  <span className="label">Mot de passe du partage</span>
+                  <input
+                    className="input"
+                    type="password"
+                    value={nasPassword}
+                    placeholder="Laisser vide si aucun"
+                    title="Mot de passe pour l’archivage sur un partage protégé (NAS). Stocké en clair dans ce profil."
+                    onChange={(e) => {
+                      setNasPassword(e.target.value);
+                      localStorage.setItem('herbier.nasPassword', e.target.value);
+                    }}
+                  />
+                </div>
               </div>
             </div>
           )}

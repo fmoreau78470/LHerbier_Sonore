@@ -29,11 +29,11 @@ LHerbier_Sonore/
 │   ├── types.ts
 │   ├── components/
 │   │   ├── Header.tsx          # En-tête « L'Herbier sonore » + bascule de thème + Paramètres
-│   │   ├── SettingsModal.tsx   # Paramètres : destination, format, normalisation, micro-fondus
+│   │   ├── SettingsModal.tsx   # Paramètres : destination, format, normalisation, micro-fondus, identifiants du partage d'archivage
 │   │   ├── FileList.tsx        # Dossiers mémorisés (re-balayés au démarrage) + fichiers isolés, glisser-déposer
 │   │   ├── OutputPanel.tsx     # Panneau de sortie : choix du périphérique, vu-mètre, potard LEVEL
 │   │   ├── WaveformPlayer.tsx  # Forme d'onde, timeline, régions, boucle, zoom, gain d'écoute
-│   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom + export/renommage
+│   │   └── CatalogPanel.tsx    # Panneau de catalogage UCS + aperçu du nom + export, renommage, archivage
 │   ├── utils/
 │   │   └── ucsHelpers.ts       # Recherche sans accents, mots clés, FXName, nom UCS
 │   └── data/
@@ -47,7 +47,9 @@ LHerbier_Sonore/
         └── lib.rs              # Commandes : probe_audio, prepare_preview, is_directory,
                                 # scan_files, measure_levels, source_stat,
                                 # list_output_devices, export_region (FFmpeg),
-                                # rename_source (renommage sans réencodage)
+                                # rename_source (renommage sans réencodage),
+                                # copy_source (archivage : copie vers un
+                                # partage, authentification NAS par `net use`)
                                 # + protocole peaks:// (cache ReaPeaks)
 ```
 
@@ -66,6 +68,8 @@ LHerbier_Sonore/
 - **Catalogage UCS en français** : recherche de CatID tolérante aux accents et à la casse (catégorie, sous-catégorie, libellé, synonymes) ; mots clés saisis à la volée (Entrée ou `,`, puces supprimables, 5 max) ; FXName = description courte + mots clés fusionnés sans doublon, avec option « supprimer les accents » et nettoyage des caractères interdits ; CreatorID et SourceID mémorisés ; **Origine et matériel** : champs structurés Lieu, Enregistreur, Microphone et Perspective (grille 2×2 au-dessus de la description libre), chacun doté d'une **autocomplétion par historique** (`AutocompleteInput.tsx` : suggestions à l'ouverture et filtrage insensible aux accents/casse pendant la saisie, navigation clavier, suppression d'une entrée erronée au survol, historique par champ dans `localStorage` avec fréquence et date d'usage, mémorisation automatique à chaque export) — Perspective propose en plus les suggestions UCS Proche/Moyenne/Lointaine ; description libre strictement séparée (contexte, météo, matériel…) ; aperçu dynamique `CatID_FXName_CreatorID_SourceID_Enregistreur_Microphone.wav` (segments vides omis, l'enregistreur et le micro complètent le nom quand ils sont renseignés). L'export est bloqué (bouton grisé, message « Choisissez une catégorie ») tant qu'aucun CatID n'est sélectionné, et le bouton **Réinitialiser** vide la catégorie, la recherche, les mots clés, les champs Origine et matériel et le SourceID en conservant le CreatorID mémorisé.
 - **Métadonnées intégrées aux fichiers exportés** : à l'export WAV, FFmpeg écrit les chunks RIFF/BWF (`-write_bext 1 -rf64 auto`) — `title`/INAM = FXName complet, `artist`/IART = CreatorID, `album`/IPRD = SourceID, `genre`/IGNR = CatID + libellé de catégorie, `comment`/ICMT et `description`/bext = description libre seule — plus un **chunk ID3v2.4** (`id3 `) portant une balise TXXX dédiée par champ : `UCS_CatID`, `UCS_Category`, `UCS_SubCategory`, `UCS_Keywords` (mots clés séparés par des virgules), `UCS_Location`, `UCS_Recorder`, `UCS_Microphone`, `UCS_MicPerspective` (tailles « syncsafe », textes UTF-8 : relus par FFprobe/FFmpeg, Reaper et Soundminer). Les champs bext `originator` (CreatorID, défaut « L'Herbier sonore ») et `originator_reference` (CatID + SourceID, 32 caractères max) complètent la norme BWF. Au chargement d'un fichier catalogué, ces balises individuelles sont relues (`read_source_tags` via FFprobe) et re-remplissent séparément chaque champ du panneau.
 - **Catalogage d'un fichier déjà conforme UCS** : au chargement, un nom `CatID[-UserCategory]_FXName_CreatorID[_SourceID].ext` pré-remplit la catégorie, la description, le CreatorID et le SourceID (mots clés remis à zéro pour être complétés) ; l'export devient alors un **renommage sur place** (bouton « Renommer le fichier ») — le fichier importé est renommé avec le nom UCS reconstruit, sans réencodage, sans changement de format ni normalisation, et **ses métadonnées sont réécrites** (copie de flux ffmpeg + chunk ID3) pour refléter les champs complétés. Après le renommage, la liste de fichiers est re-balayée et le fichier renommé est rechargé.
+- **Archivage des sources conformes UCS** : à côté de « Renommer le fichier », le bouton **« Archiver »** copie le fichier **tel quel** (nom inchangé, source conservée) vers la destination d'archivage — racine UCS + dossier de la catégorie, ou dossier choisi (réglage « destination » des Paramètres) ; anti-collision `-01`, `-02`… Pour un **partage protégé (NAS)**, les champs « Utilisateur / Mot de passe du partage » des Paramètres (stockés dans le profil, en clair) permettent une connexion Windows automatique (`net use`, sans persistance) — en cas d'erreur 1219 (connexion existante avec un autre identifiant vers ce serveur), les connexions existantes sont fermées puis la connexion reprend avec les identifiants fournis.
+- **Coche d'archivage** : chaque source exportée, renommée ou archivée porte une coche ✓ **à gauche du nom** dans la liste (« Déjà exporté au moins une fois »). Un clic sur la coche **réinitialise** le marqueur du fichier ; le bouton **« Effacer ✓ »** de l'en-tête de la liste réinitialise tous les marqueurs affichés. Le marqueur persiste d'une session à l'autre (`herbier.processed`). Le message de résultat d'une opération (renommage, archivage, export) s'efface au chargement d'un autre fichier.
 
 ## Transposer l'environnement de développement sur un autre ordinateur
 
@@ -143,6 +147,14 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.8 — Archivage des sources conformes UCS, coche réinitialisable, seuil de rendu fixé (15 décembre 2026)
+
+- **Archivage des sources conformes UCS** (`copy_source`, Rust) : pour un fichier déjà conforme UCS, le bouton **« Archiver »** (à côté de « Renommer le fichier ») copie le fichier **tel quel** — nom inchangé, **source conservée** — vers la destination d'archivage : racine UCS + dossier de la catégorie de 1er niveau, ou dossier choisi dans une boîte de dialogue (réglage « destination » des Paramètres). Anti-collision `-01`, `-02`… avant l'extension. Le fichier copié est marqué traité, la liste est re-balayée.
+- **Partage d'archive protégé (NAS)** : deux champs « Utilisateur / Mot de passe du partage » dans les Paramètres, sous la racine UCS (persistés `herbier.nasUser` / `herbier.nasPassword`, **en clair** dans le profil). Si la copie échoue d'abord, une connexion Windows est ouverte vers le partage (`net use \\serveur\partage … /persistent:no`, fenêtre masquée, format `DOMAINE\utilisateur` accepté) puis la copie reprise. L'erreur **1219** (connexion existante avec un autre identifiant vers ce serveur — lecteur mappé…) est traitée : les connexions existantes vers le serveur sont fermées (`/delete /y`) et la connexion reprend avec les identifiants fournis. En chemin local, les identifiants sont ignorés.
+- **Coche d'archivage déplacée et réinitialisable** (`FileList.tsx`, `App.tsx`) : la coche « traité » passe **à gauche du nom** (posée dans la gouttière, les noms ne se décalent plus selon l'état) et devient cliquable — un clic **réinitialise** le marqueur du fichier ; le bouton **« Effacer ✓ »** de l'en-tête (visible dès qu'un fichier affiché est marqué) réinitialise tous les marqueurs. Nouvelles actions `unmarkProcessed` / `clearProcessed` sur `herbier.processed` ; plusieurs fichiers = un clic par coche.
+- **Seuil de bascule du rendu waveform fixé** : le passage aire remplie → courbe d'échantillons est réglé à **50 échantillons par pixel** (`FILL_SAMPLES_PER_PX`, valeur calée sur le rendu de REAPER) ; les deux témoins de débogage (compteur temps réel éch./px et seuil saisissable persisté) sont retirés, la ligne d'aide retrouve son texte d'origine.
+- **Message d'opération effacé au changement de fichier** : le résultat (succès ou erreur) d'un renommage, archivage ou export disparaît dès qu'un autre fichier est chargé.
 
 ### 0.1.7 — Liste de fichiers : retrait individuel et zone de lecture vidée (15 décembre 2026)
 

@@ -162,6 +162,30 @@ export default function App() {
     });
   }, []);
 
+  /** Réinitialise l'indicateur « traité » d'un fichier. */
+  const unmarkProcessed = useCallback((path: string) => {
+    setProcessedFiles((prev) => {
+      const next = prev.filter((p) => p.toLowerCase() !== path.toLowerCase());
+      if (next.length === prev.length) return prev;
+      try {
+        localStorage.setItem('herbier.processed', JSON.stringify(next));
+      } catch {
+        // Stockage indisponible : la réinitialisation restera valable pour la session.
+      }
+      return next;
+    });
+  }, []);
+
+  /** Réinitialise tous les indicateurs « traité ». */
+  const clearProcessed = useCallback(() => {
+    setProcessedFiles([]);
+    try {
+      localStorage.removeItem('herbier.processed');
+    } catch {
+      // Stockage indisponible : la réinitialisation restera valable pour la session.
+    }
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
@@ -189,6 +213,8 @@ export default function App() {
           selectedPath={metadata?.filePath ?? null}
           processedPaths={processedFiles}
           onSelect={onSelectFile}
+          onUnmarkProcessed={unmarkProcessed}
+          onClearProcessed={clearProcessed}
           onListEmpty={clearPlayback}
           registerRefresh={(fn) => {
             refreshRef.current = fn;

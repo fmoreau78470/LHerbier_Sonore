@@ -730,6 +730,129 @@ async fn rename_source(
     .map_err(|e| format!("tâche interrompue : {e}"))?
 }
 
+/// Copie un fichier vers `dest_dir` sans changer son nom et **sans supprimer
+/// la source** (archivage d'une source déjà conforme UCS). Collision :
+/// incrément -01, -02… avant l'extension plutôt qu'une erreur ou un
+/// écrasement. Si la copie échoue et que des identifiants sont fournis
+/// (partage NAS protégé), une connexion Windows est établie (`net use`) puis
+/// la copie reprise.
+#[tauri::command]
+async fn copy_source(
+    src_path: String,
+    dest_dir: String,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<RenameResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if dest_dir.contains("..") {
+            return Err("dossier de destination invalide".to_string());
+        }
+        let src = Path::new(&src_path);
+        if !src.is_file() {
+            return Err("fichier source introuvable".to_string());
+        }
+        let name = src
+            .file_name()
+            .ok_or_else(|| "chemin sans nom de fichier".to_string())?;
+        let dest = first_free(&Path::new(&dest_dir).join(name));
+        let try_copy = |dest: &Path| -> Result<(), std::io::Error> {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(src, dest).map(|_| ())
+        };
+        let mut err = try_copy(&dest).err();
+        if err.is_some() {
+            if let (Some(user), Some(pass)) = (username.as_deref(), password.as_deref()) {
+                #[cfg(windows)]
+                net_use(&dest_dir, user, pass)?;
+                err = try_copy(&dest).err();
+            }
+            #[cfg(not(windows))]
+            let _ = (&username, &password);
+        }
+        if let Some(e) = err {
+            return Err(format!("copie impossible (fichier ouvert dans la lecture ?) : {e}"));
+        }
+        Ok(RenameResult {
+            new_path: dest.to_string_lossy().to_string(),
+            metadata_updated: false,
+            warning: None,
+        })
+    })
+    .await
+    .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
+/// Ouvre une session Windows sur le partage UNC de `dest_dir` (chemin
+/// `\\serveur\partage\…`) avec les identifiants fournis. Sans effet sur un
+/// chemin local. La connexion n'est pas persistée (fin de session Windows).
+#[cfg(windows)]
+fn net_use(dest_dir: &str, username: &str, password: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    if password.is_empty() {
+        return Err("mot de passe du partage vide : renseignez-le dans les Paramètres".to_string());
+    }
+    let parts: Vec<&str> = dest_dir.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        // Chemin local : les identifiants ne s'appliquent pas.
+        return Ok(());
+    }
+    let server = format!("\\\\{}", parts[0]);
+    let share = format!("{}\\{}", server, parts[1]);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let connect = |share: &str| {
+        std::process::Command::new("net")
+            .arg("use")
+            .arg(share)
+            .arg(password)
+            .arg(format!("/user:{username}"))
+            .arg("/persistent:no")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("commande « net use » indisponible : {e}"))
+    };
+    // « net use » écrit son message tantôt sur stderr, tantôt sur stdout.
+    let message = |out: &std::process::Output| {
+        let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if msg.is_empty() {
+            String::from_utf8_lossy(&out.stderr).trim().to_string()
+        } else {
+            msg
+        }
+    };
+    let out = connect(&share)?;
+    if !out.status.success() {
+        let msg = message(&out);
+        if !msg.contains("1219") {
+            return Err(format!(
+                "connexion au partage {share} refusée (utilisateur ou mot de passe ?) : {msg}"
+            ));
+        }
+        // Erreur 1219 : une connexion avec un autre identifiant existe déjà
+        // vers ce serveur (lecteur mappé…). Windows n'autorise qu'un seul
+        // identifiant par serveur : les connexions existantes sont fermées
+        // (partage d'abord, puis tout le serveur) et la connexion reprend.
+        for target in [&share, server.as_str()] {
+            let _ = std::process::Command::new("net")
+                .arg("use")
+                .arg(target)
+                .arg("/delete")
+                .arg("/y")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        let out2 = connect(&share)?;
+        if !out2.status.success() {
+            return Err(format!(
+                "connexion au partage {share} refusée (utilisateur ou mot de passe ?) : {}",
+                message(&out2)
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn export_region(request: ExportRequest) -> Result<ExportResult, String> {
     // Export ffmpeg (mesure du pic + encodage) : hors du fil IPC.
@@ -1168,6 +1291,7 @@ pub fn run() {
             list_output_devices,
             export_region,
             rename_source,
+            copy_source,
             read_source_tags
         ])
         .run(tauri::generate_context!())
