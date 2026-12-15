@@ -419,6 +419,7 @@ function readThemeColors() {
     progress: v('--wave-progress', '#b5d1ab'),
     cursor: v('--accent-strong', '#b5d1ab'),
     region: v('--region', 'rgba(157, 187, 148, 0.18)'),
+    marker: v('--marker', '#d9a55f'),
   };
 }
 
@@ -619,6 +620,55 @@ export default function WaveformPlayer({
   const outputDeviceIdRef = useRef(outputDeviceId);
   const [sinkError, setSinkError] = useState<string | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  // Marqueurs de repérage du fichier courant : points posés au clavier (M),
+  // jamais au clic de la forme d'onde, persistés par chemin dans
+  // `herbier.markers`. Sans rapport avec la région unique de découpe.
+  const [markers, setMarkers] = useState<{ id: string; time: number; label: string }[]>(() => {
+    const key = audioPath ?? '';
+    try {
+      const raw = localStorage.getItem('herbier.markers');
+      const map = raw ? (JSON.parse(raw) as Record<string, { time: number; label?: string }[]>) : {};
+      const list = Array.isArray(map[key]) ? map[key] : [];
+      return list
+        .map((m, i) => ({ id: `mk-${i}`, time: Number(m.time), label: String(m.label ?? '') }))
+        .filter((m) => Number.isFinite(m.time) && m.time >= 0);
+    } catch {
+      return [];
+    }
+  });
+  const markerIdRef = useRef(markers.length);
+  const markersRef = useRef(markers);
+  useEffect(() => {
+    markersRef.current = markers;
+  }, [markers]);
+  // Persistance par fichier (le chemin est constant pour un montage donné :
+  // le lecteur est remonté par clé à chaque changement de fichier).
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('herbier.markers');
+      const map = raw ? JSON.parse(raw) : {};
+      const key = audioPath ?? '';
+      if (markers.length > 0) map[key] = markers.map(({ time, label }) => ({ time, label }));
+      else delete map[key];
+      localStorage.setItem('herbier.markers', JSON.stringify(map));
+    } catch {
+      // Stockage indisponible : les marqueurs resteront valables pour la session.
+    }
+  }, [markers, audioPath]);
+  // Saisie rapide du libellé (Maj + M) : la position de tête est capturée à
+  // l'ouverture, l'écoute n'est pas interrompue.
+  const [markerEdit, setMarkerEdit] = useState<{ time: number; value: string } | null>(null);
+  const addMarkerAt = (t: number, label: string) => {
+    setMarkers((prev) => {
+      // Pas de doublon : un marqueur existe déjà à moins de 0,15 s.
+      if (prev.some((m) => Math.abs(m.time - t) < 0.15)) return prev;
+      return [...prev, { id: `mk-${markerIdRef.current++}`, time: t, label }].sort((a, b) => a.time - b.time);
+    });
+  };
+  const commitMarkerEdit = () => {
+    if (markerEdit) addMarkerAt(markerEdit.time, markerEdit.value.trim());
+    setMarkerEdit(null);
+  };
   // Libellés des voies au-dessus des barres : G / D en stéréo, numéros au-delà.
   const channelLabels =
     analysers.length === 2 ? ['G', 'D'] : analysers.length > 2 ? analysers.map((_, i) => String(i + 1)) : [];
@@ -628,6 +678,89 @@ export default function WaveformPlayer({
   useEffect(() => {
     setRackHost(document.getElementById('rack-host'));
   }, []);
+  // Couche des marqueurs : div posée par-dessus le conteneur wavesurfer
+  // (timeline + onde/spectre), repositionnée en impératif au défilement, au
+  // zoom et aux redessins — sans re-rendu React à chaque image.
+  const markersLayerRef = useRef<HTMLDivElement | null>(null);
+  const layoutMarkersRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!ready) return;
+    const container = containerRef.current;
+    const ws = wsRef.current;
+    if (!container || !ws) return;
+    const layer = document.createElement('div');
+    layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:5;';
+    container.appendChild(layer);
+    markersLayerRef.current = layer;
+
+    const layout = () => {
+      const wrapper = ws.getWrapper();
+      const duration = ws.getDuration();
+      if (!(duration > 0) || wrapper.clientWidth === 0) return;
+      const pxPerSec = wrapper.scrollWidth / duration;
+      for (const el of Array.from(layer.children) as HTMLElement[]) {
+        const t = Number(el.dataset.time);
+        if (!Number.isFinite(t)) continue;
+        const x = Math.round(t * pxPerSec - wrapper.scrollLeft);
+        el.style.display = x >= -6 && x <= wrapper.clientWidth + 6 ? 'block' : 'none';
+        el.style.left = `${x}px`;
+      }
+    };
+    layoutMarkersRef.current = layout;
+
+    const wrapper = ws.getWrapper();
+    wrapper.addEventListener('scroll', layout);
+    window.addEventListener('resize', layout);
+    const unZoom = ws.on('zoom', layout);
+    const unRedraw = ws.on('redraw', layout);
+    layout();
+    return () => {
+      wrapper.removeEventListener('scroll', layout);
+      window.removeEventListener('resize', layout);
+      unZoom();
+      unRedraw();
+      layer.remove();
+      markersLayerRef.current = null;
+    };
+  }, [ready]);
+  // Synchronisation des éléments DOM avec l'état des marqueurs : une ligne
+  // verticale pointillée traversant l'onde (et le spectre), surmontée d'une
+  // épingle triangulaire dans la bande de timeline ; clic sur l'épingle =
+  // suppression, survol = info-bulle horodatage + libellé.
+  useEffect(() => {
+    const layer = markersLayerRef.current;
+    if (!layer) return;
+    const color = readThemeColors().marker;
+    const keep = new Set<string>();
+    for (const m of markers) {
+      keep.add(m.id);
+      let el = layer.querySelector<HTMLElement>(`[data-mid="${m.id}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.mid = m.id;
+        el.dataset.time = String(m.time);
+        el.style.cssText = 'position:absolute;top:0;bottom:0;width:0;pointer-events:none;';
+        const line = document.createElement('div');
+        line.style.cssText = `position:absolute;top:9px;bottom:0;left:-0.5px;width:1px;border-left:1px dashed ${color};opacity:0.9;`;
+        const pin = document.createElement('div');
+        pin.style.cssText = `position:absolute;top:0;left:-4px;width:9px;height:7px;background:${color};clip-path:polygon(0 0,100% 0,50% 100%);pointer-events:auto;cursor:pointer;`;
+        pin.title = `${m.label ? `${m.label} — ` : ''}${formatDuration(m.time)}`;
+        pin.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          setMarkers((prev) => prev.filter((x) => x.id !== m.id));
+        });
+        el.append(line, pin);
+        layer.appendChild(el);
+      } else {
+        const pin = el.children[1] as HTMLElement | undefined;
+        if (pin) pin.title = `${m.label ? `${m.label} — ` : ''}${formatDuration(m.time)}`;
+      }
+    }
+    for (const el of Array.from(layer.children) as HTMLElement[]) {
+      if (!keep.has(el.dataset.mid ?? '')) el.remove();
+    }
+    layoutMarkersRef.current();
+  }, [markers, ready, theme]);
   const hpfNodeRef = useRef<BiquadFilterNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ source: MediaElementAudioSourceNode; limiter: DynamicsCompressorNode } | null>(null);
@@ -1297,7 +1430,7 @@ export default function WaveformPlayer({
       setLoopOn(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey) return;
       const el = document.activeElement as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
@@ -1309,6 +1442,27 @@ export default function WaveformPlayer({
       const duration = ws.getDuration();
       if (!(duration > 0)) return;
       const key = e.key;
+      // Alt + Flèches : sauter au marqueur suivant / précédent.
+      if (e.altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        e.preventDefault();
+        const t = ws.getCurrentTime();
+        const list = markersRef.current;
+        const target =
+          key === 'ArrowRight'
+            ? list.find((m) => m.time > t + 0.01)
+            : [...list].reverse().find((m) => m.time < t - 0.01);
+        if (target) ws.setTime(Math.min(target.time, duration - 0.005));
+        return;
+      }
+      // Alt + Suppr : supprimer le marqueur calé sous la tête (±0,15 s).
+      if (e.altKey && (key === 'Delete' || key === 'Backspace')) {
+        e.preventDefault();
+        const t = ws.getCurrentTime();
+        const near = markersRef.current.find((m) => Math.abs(m.time - t) < 0.15);
+        if (near) setMarkers((prev) => prev.filter((x) => x.id !== near.id));
+        return;
+      }
+      if (e.altKey) return;
       // I : point d'entrée — la tête devient le début de la région.
       if (key === 'i' || key === 'I') {
         e.preventDefault();
@@ -1357,6 +1511,14 @@ export default function WaveformPlayer({
           localStorage.setItem('herbier.viewMode', next);
           return next;
         });
+        return;
+      }
+      // M : poser un marqueur à la tête (Maj + M : saisir un libellé).
+      if (key === 'm' || key === 'M') {
+        e.preventDefault();
+        const t = ws.getCurrentTime();
+        if (e.shiftKey) setMarkerEdit({ time: t, value: '' });
+        else addMarkerAt(t, '');
         return;
       }
       // Échap / Suppr : effacer la région active.
@@ -1809,6 +1971,40 @@ export default function WaveformPlayer({
                 </button>
               ))}
             </div>
+            {markers.length > 0 && (
+              <button
+                type="button"
+                className="px-2 py-0.5 text-xs"
+                style={{ color: 'var(--text-faint)', border: '1px solid var(--border)', borderRadius: 4 }}
+                title="Effacer tous les marqueurs de ce fichier"
+                onClick={() => setMarkers([])}
+              >
+                Effacer marqueurs
+              </button>
+            )}
+            {markerEdit && (
+              <input
+                autoFocus
+                className="text-xs"
+                style={{
+                  width: 150,
+                  padding: '2px 6px',
+                  background: 'var(--bg-elev)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 4,
+                  color: 'var(--text)',
+                }}
+                placeholder={`Libellé (à ${formatDuration(markerEdit.time)})`}
+                value={markerEdit.value}
+                onChange={(e) => setMarkerEdit({ time: markerEdit.time, value: e.target.value })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') commitMarkerEdit();
+                  else if (e.key === 'Escape') setMarkerEdit(null);
+                }}
+                onBlur={() => setMarkerEdit(null)}
+              />
+            )}
             {selRange && (
               <span className="tabular-nums" style={{ color: 'var(--accent-strong)' }}>
                 Sélection : {formatDuration(selRange.start)} → {formatDuration(selRange.end)} (
@@ -1842,13 +2038,31 @@ export default function WaveformPlayer({
             </div>
           )}
         </div>
-        <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
-          Tracez sur la forme d’onde pour créer une région ; ajustez les poignées, cliquez une région pour
-          la sélectionner. La touche Espace démarre ou met en pause (hors champs de saisie). I / O :
-          début/fin de région ; S : onde/spectre ; Flèches : ±1 s (Maj : ±0,1 s) ; Début : début de région ; Échap : effacer
-          la région. Molette : zoom horizontal ; Ctrl/Cmd + molette : défilement horizontal ; Maj + molette :
-          zoom vertical ; Alt + clic : réinitialiser les zooms.
-        </p>
+        <div
+          className="text-[11px] leading-relaxed grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 items-baseline"
+          style={{ color: 'var(--text-faint)' }}
+        >
+          <span style={{ color: 'var(--text-soft)' }}>Lecture</span>
+          <span>
+            Espace : lecture/pause (hors champs de saisie) · Flèches : ±1 s (Maj : ±0,1 s) ·
+            Début : début de région
+          </span>
+          <span style={{ color: 'var(--text-soft)' }}>Région</span>
+          <span>
+            Tracer sur l’onde pour créer · poignées : ajuster · clic : tête de lecture (clic région :
+            sélection) · I / O : début/fin · Échap : effacer
+          </span>
+          <span style={{ color: 'var(--text-soft)' }}>Marqueurs</span>
+          <span>
+            M : poser à la tête (Maj+M : libellé) · Alt+Flèches : préc./suiv. · Alt+Suppr : sous la
+            tête · clic épingle : supprimer
+          </span>
+          <span style={{ color: 'var(--text-soft)' }}>Vue &amp; zoom</span>
+          <span>
+            S : onde/spectre · Molette : zoom horizontal · Ctrl/Cmd+molette : défilement ·
+            Maj+molette : zoom vertical · Alt+clic : réinitialiser
+          </span>
+        </div>
       </div>
     </section>
     </>
