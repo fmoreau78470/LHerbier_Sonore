@@ -267,7 +267,9 @@ function drawWaveformLine(channels: Array<Float32Array | number[]>, ctx: CanvasR
     for (let px = 1; px < width; px++) ctx.lineTo(px, Math.round(center - top[px] * amp));
     for (let px = width - 1; px >= 0; px--) ctx.lineTo(px, Math.round(center - bottom[px] * amp));
     ctx.closePath();
-    ctx.fill();
+    // Contour 1 px en plus du remplissage : sans lui, un passage dont
+    // l'amplitude tient en moins d'un pixel (signal faible) est invisible.
+    ctx.stroke();
   };
   for (let ch = 0; ch < channels.length; ch++) {
     const data = channels[ch];
@@ -789,6 +791,48 @@ export default function WaveformPlayer({
             // Source introuvable au stat : pas de cache, l'affichage reste bon.
           }
           setBusyLabel(null);
+        }
+        // Décodage du PCM réel en tâche de fond quand l'affichage vient du
+        // cache de pics : à fort zoom, le tracé passe des crêtes du cache
+        // (~300 pics/s) aux vrais échantillons, comme REAPER. Au-delà de
+        // 15 minutes, le PCM résident coûterait plus qu'il ne rapporte :
+        // le tracé reste alors sur le cache.
+        const PCM_LIMIT_S = 900;
+        const shownFromCache =
+          peaksRef.current.length > 0 &&
+          reapeaksChannels.has(peaksRef.current[0] as Float32Array);
+        const total = ws.getDuration();
+        if (shownFromCache && total > 0 && total <= PCM_LIMIT_S) {
+          void (async () => {
+            try {
+              const resp = await fetch(convertFileSrc(audioPath));
+              if (!resp.ok) return;
+              const bytes = await resp.arrayBuffer();
+              if (cancelled) return;
+              const pcm = await getSharedAudioContext().decodeAudioData(bytes);
+              if (cancelled) return;
+              const chans: Float32Array[] = [];
+              for (let c = 0; c < pcm.numberOfChannels; c++) {
+                chans.push(new Float32Array(pcm.getChannelData(c)));
+              }
+              peaksRef.current = chans;
+              // wavesurfer garde son propre buffer décodé (les crêtes du
+              // cache) : zoom, redimensionnement et redessins internes
+              // repartent de lui. On le remplace par le PCM pour que tous
+              // les redessins suivants utilisent les vrais échantillons.
+              (ws as unknown as { decodedData: AudioBuffer | null }).decodedData = {
+                duration: pcm.duration,
+                length: pcm.length,
+                sampleRate: pcm.sampleRate,
+                numberOfChannels: pcm.numberOfChannels,
+                getChannelData: (i: number) => chans[i],
+              } as unknown as AudioBuffer;
+              appliedGainRef.current = 0;
+              renderScaled();
+            } catch {
+              // Décodage impossible : le tracé reste sur les crêtes du cache.
+            }
+          })();
         }
         // Vu-mètre : un analyseur par voie (un analyseur seul downmixerait).
         const ctx = audioCtxRef.current;
