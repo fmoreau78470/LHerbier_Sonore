@@ -19,6 +19,7 @@ fn new_command(program: &str) -> std::process::Command {
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{Method, Request, Response, StatusCode};
 use percent_encoding::percent_decode_str;
+#[cfg(not(target_os = "macos"))]
 use cpal::traits::{DeviceTrait, HostTrait};
 
 const AUDIO_EXTENSIONS: [&str; 8] = ["wav", "flac", "mp3", "aiff", "aif", "aifc", "ogg", "m4a"];
@@ -524,23 +525,267 @@ pub struct OutputDeviceInfo {
 }
 
 /// Périphériques de sortie audio, dans l'ordre système. Chromium masque les
-/// libellés d'enumerateDevices sans permission micro ; cette commande (MMDevice
-/// via cpal) donne les vrais noms, à associer par index aux deviceIds de
-/// enumerateDevices.
+/// libellés d'enumerateDevices sans permission micro ; cette commande donne
+/// les vrais noms, à associer par index aux deviceIds de enumerateDevices
+/// (Windows), ou à utiliser tels quels (macOS).
 #[tauri::command]
 fn list_output_devices() -> Vec<OutputDeviceInfo> {
-    let host = cpal::default_host();
+    #[cfg(target_os = "macos")]
+    return list_output_devices_coreaudio();
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // MMDevice via cpal : l'énumération CoreAudio de cpal omet des
+        // périphériques sous macOS récent, mais se comporte bien sous Windows.
+        let host = cpal::default_host();
+        let mut list: Vec<OutputDeviceInfo> = Vec::new();
+        if let Ok(devices) = host.output_devices() {
+            for d in devices {
+                let channels = d.default_output_config().map(|c| c.channels()).unwrap_or(0);
+                list.push(OutputDeviceInfo {
+                    name: d.name().unwrap_or_else(|_| "Périphérique audio".into()),
+                    max_output_channels: channels,
+                });
+            }
+        }
+        list
+    }
+}
+
+/// Énumération CoreAudio directe : l'équivalent du panneau Son du système.
+/// Seuls les périphériques vivants avec au moins une voie de sortie sont
+/// retenus ; l'énumération cpal, elle, n'en voit qu'une partie sous macOS.
+#[cfg(target_os = "macos")]
+fn list_output_devices_coreaudio() -> Vec<OutputDeviceInfo> {
+    use coreaudio_sys::*;
+    use std::ffi::c_void;
+
     let mut list: Vec<OutputDeviceInfo> = Vec::new();
-    if let Ok(devices) = host.output_devices() {
-        for d in devices {
-            let channels = d.default_output_config().map(|c| c.channels()).unwrap_or(0);
-            list.push(OutputDeviceInfo {
-                name: d.name().unwrap_or_else(|_| "Périphérique audio".into()),
-                max_output_channels: channels,
-            });
+    unsafe {
+        let system_object: AudioObjectID = kAudioObjectSystemObject;
+        let devices_addr = AudioObjectPropertyAddress {
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMaster,
+        };
+        let mut size: u32 = 0;
+        if AudioObjectGetPropertyDataSize(
+            system_object,
+            &devices_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+        ) != 0
+        {
+            return list;
+        }
+        let count = size / std::mem::size_of::<AudioObjectID>() as u32;
+        if count == 0 {
+            return list;
+        }
+        let mut device_ids: Vec<AudioObjectID> = vec![0; count as usize];
+        if AudioObjectGetPropertyData(
+            system_object,
+            &devices_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+            device_ids.as_mut_ptr() as *mut c_void,
+        ) != 0
+        {
+            return list;
+        }
+
+        for &id in &device_ids {
+            // Périphérique vivant ?
+            let alive_addr = AudioObjectPropertyAddress {
+                mSelector: kAudioDevicePropertyDeviceIsAlive,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMaster,
+            };
+            let mut alive: u32 = 0;
+            let mut alive_size = std::mem::size_of::<u32>() as u32;
+            if AudioObjectGetPropertyData(
+                id,
+                &alive_addr,
+                0,
+                std::ptr::null(),
+                &mut alive_size,
+                &mut alive as *mut u32 as *mut c_void,
+            ) != 0
+                || alive == 0
+            {
+                continue;
+            }
+            // Voies de sortie réellement présentes ?
+            let streams_addr = AudioObjectPropertyAddress {
+                mSelector: kAudioDevicePropertyStreamConfiguration,
+                mScope: kAudioObjectPropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMaster,
+            };
+            let mut size: u32 = 0;
+            if AudioObjectGetPropertyDataSize(id, &streams_addr, 0, std::ptr::null(), &mut size) != 0
+                || size < std::mem::size_of::<u32>() as u32
+            {
+                continue;
+            }
+            let mut buffers = vec![0u8; size as usize];
+            if AudioObjectGetPropertyData(
+                id,
+                &streams_addr,
+                0,
+                std::ptr::null(),
+                &mut size,
+                buffers.as_mut_ptr() as *mut c_void,
+            ) != 0
+            {
+                continue;
+            }
+            let abl = buffers.as_ptr() as *const AudioBufferList;
+            let buffer_count = (*abl).mNumberBuffers as usize;
+            let channels: u32 = std::slice::from_raw_parts((*abl).mBuffers.as_ptr(), buffer_count)
+                .iter()
+                .map(|b| b.mNumberChannels)
+                .sum();
+            if channels == 0 {
+                continue;
+            }
+            if let Some(name) = coreaudio_device_name(id) {
+                list.push(OutputDeviceInfo {
+                    name,
+                    max_output_channels: channels as u16,
+                });
+            }
         }
     }
     list
+}
+
+/// Nom système (kAudioObjectPropertyName) d'un périphérique CoreAudio.
+#[cfg(target_os = "macos")]
+unsafe fn coreaudio_device_name(device_id: coreaudio_sys::AudioObjectID) -> Option<String> {
+    use core_foundation_sys::string::{kCFStringEncodingUTF8, CFStringGetCString, CFStringRef};
+
+    let name_addr = coreaudio_sys::AudioObjectPropertyAddress {
+        mSelector: coreaudio_sys::kAudioObjectPropertyName,
+        mScope: coreaudio_sys::kAudioObjectPropertyScopeGlobal,
+        mElement: coreaudio_sys::kAudioObjectPropertyElementMaster,
+    };
+    let mut name_ref: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut name_size = std::mem::size_of::<*mut std::ffi::c_void>() as u32;
+    let status = coreaudio_sys::AudioObjectGetPropertyData(
+        device_id,
+        &name_addr,
+        0,
+        std::ptr::null(),
+        &mut name_size,
+        &mut name_ref as *mut *mut std::ffi::c_void as *mut std::ffi::c_void,
+    );
+    if status != 0 || name_ref.is_null() {
+        return None;
+    }
+    let mut buf = [0i8; 512];
+    if CFStringGetCString(
+        name_ref as CFStringRef,
+        buf.as_mut_ptr(),
+        buf.len() as _,
+        kCFStringEncodingUTF8,
+    ) != 0
+    {
+        return Some(
+            std::ffi::CStr::from_ptr(buf.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    None
+}
+
+/// Sous macOS, WKWebView ne propose pas setSinkId : la sortie de la webview
+/// suit toujours le périphérique par défaut du système. Le choix utilisateur
+/// est donc appliqué en modifiant ce défaut via CoreAudio — équivalent du
+/// réglage Sortie de Réglages Système → Son, partagé avec les autres apps.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn set_default_output_device(name: String) -> Result<(), String> {
+    use coreaudio_sys::*;
+    use std::ffi::c_void;
+
+    unsafe {
+        let system_object: AudioObjectID = kAudioObjectSystemObject;
+
+        // Liste des identifiants de périphériques audio du système.
+        let devices_addr = AudioObjectPropertyAddress {
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMaster,
+        };
+        let mut size: u32 = 0;
+        let status = AudioObjectGetPropertyDataSize(
+            system_object,
+            &devices_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+        );
+        if status != 0 {
+            return Err(format!("énumération CoreAudio impossible (status {status})"));
+        }
+        let count = size / std::mem::size_of::<AudioObjectID>() as u32;
+        if count == 0 {
+            return Err("aucun périphérique audio détecté".into());
+        }
+        let mut device_ids: Vec<AudioObjectID> = vec![0; count as usize];
+        let status = AudioObjectGetPropertyData(
+            system_object,
+            &devices_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+            device_ids.as_mut_ptr() as *mut c_void,
+        );
+        if status != 0 {
+            return Err(format!("énumération CoreAudio impossible (status {status})"));
+        }
+
+        // Recherche du périphérique dont le nom correspond au choix.
+        let mut target: Option<AudioObjectID> = None;
+        for &id in &device_ids {
+            if coreaudio_device_name(id).as_deref() == Some(name.as_str()) {
+                target = Some(id);
+                break;
+            }
+        }
+        let Some(target) = target else {
+            return Err(format!("périphérique de sortie introuvable : {name}"));
+        };
+
+        // Définition du défaut de sortie système.
+        let default_addr = AudioObjectPropertyAddress {
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMaster,
+        };
+        let mut target_id = target;
+        let status = AudioObjectSetPropertyData(
+            system_object,
+            &default_addr,
+            0,
+            std::ptr::null(),
+            std::mem::size_of::<AudioObjectID>() as u32,
+            &mut target_id as *mut AudioObjectID as *mut c_void,
+        );
+        if status != 0 {
+            return Err(format!("changement de sortie refusé (status {status})"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn set_default_output_device(_name: String) -> Result<(), String> {
+    Err("commande réservée à macOS".into())
 }
 
 /// (mtime en secondes, taille en octets) de la source, pour l'invalidation.
@@ -1375,6 +1620,7 @@ pub fn run() {
             measure_levels,
             source_stat,
             list_output_devices,
+            set_default_output_device,
             export_region,
             rename_source,
             copy_source,

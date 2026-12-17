@@ -7,6 +7,9 @@ import Knob from './Knob';
 const KNOB_MIN_DB = -72;
 const KNOB_MAX_DB = 24;
 
+/** WKWebView (macOS) n'expose pas setSinkId ; WebView2 (Windows) le propose. */
+export const IS_MACOS = /Macintosh/.test(navigator.userAgent);
+
 /** Graduation du vu-mètre à barres : -48 à +6 dBFS. */
 const MIN_DB = -48;
 const MAX_DB = 6;
@@ -465,6 +468,28 @@ export default function OutputPanel({
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const listDevices = useCallback(async () => {
+    // macOS : WKWebView n'expose ni setSinkId ni enumerateDevices exploitable
+    // pour la sortie. Les périphériques viennent directement de CoreAudio
+    // (commande Rust) ; l'identifiant est le nom système, consommé par
+    // set_default_output_device (la webview suit le défaut de sortie macOS).
+    if (IS_MACOS) {
+      let rustDevices: { name: string; maxOutputChannels: number }[] = [];
+      try {
+        rustDevices = await invoke<{ name: string; maxOutputChannels: number }[]>(
+          'list_output_devices',
+        );
+      } catch {
+        // Frontal indisponible : seule l'entrée « Périphérique système » reste.
+      }
+      const list: DeviceChoice[] = [
+        { id: '', name: 'Périphérique système', channels: 0, selectable: true },
+      ];
+      rustDevices.forEach((d) => {
+        list.push({ id: d.name, name: d.name, channels: d.maxOutputChannels, selectable: true });
+      });
+      setDevices(list);
+      return;
+    }
     // Chromium ne révèle ni libellés ni deviceIds sans permission micro
     // (sinon deviceId vide : la sélection serait inopérante). L'app accorde
     // elle-même l'autorisation (on_permission_request côté Rust), donc
@@ -650,6 +675,11 @@ export default function OutputPanel({
       {!devices.some((d) => d.selectable && d.id !== '') && (
         <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '0 8px 6px' }}>
           Noms de périphériques indisponibles : seul le périphérique système est routable.
+        </div>
+      )}
+      {IS_MACOS && (
+        <div className="text-[10px]" style={{ color: 'var(--text-faint)', padding: '0 8px 6px' }}>
+          macOS : le choix redéfinit la sortie par défaut du système.
         </div>
       )}
       {devices.map((d) => {

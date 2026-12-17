@@ -1665,8 +1665,10 @@ dependencies = [
 
 [[package]]
 name = "lherbier-sonore"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
+ "core-foundation-sys",
+ "coreaudio-sys",
  "cpal",
  "percent-encoding",
  "serde",

@@ -6,7 +6,7 @@ import Spectrogram from 'wavesurfer.js/dist/plugins/spectrogram.esm.js';
 import Timeline from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { formatDuration } from '../utils/ucsHelpers';
-import OutputPanel, { LedMeter } from './OutputPanel';
+import OutputPanel, { LedMeter, IS_MACOS } from './OutputPanel';
 import type { AudioLevels } from '../types';
 
 export interface RegionSelection {
@@ -386,8 +386,22 @@ function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
 }
 
-/** Route la sortie du contexte vers le périphérique choisi (setSinkId). */
+/**
+ * Route la sortie du contexte vers le périphérique choisi. Sous Windows
+ * (WebView2), via setSinkId. Sous macOS (WKWebView, sans setSinkId), en
+ * définissant le périphérique de sortie par défaut du système via CoreAudio —
+ * la webview suit toujours ce défaut ; deviceId est alors le nom système.
+ */
 async function applySinkId(ctx: AudioContext, deviceId: string): Promise<string | null> {
+  if (IS_MACOS) {
+    if (!deviceId) return null; // Périphérique système : rien à redéfinir.
+    try {
+      await invoke('set_default_output_device', { name: deviceId });
+      return null;
+    } catch (err) {
+      return `sortie audio refusée : ${err}`;
+    }
+  }
   const sink = (ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
   if (!sink) return 'changement de sortie non pris en charge par ce moteur';
   try {

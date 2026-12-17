@@ -44,6 +44,8 @@ Esprit d'atelier d'écoute : **non destructif**. Les fichiers originaux ne sont 
 
 Le bandeau au-dessus du panneau de catalogage affiche le périphérique de sortie en cours. Cliquez pour ouvrir le menu : « Périphérique système » puis toutes les sorties audio détectées, avec une coche sur la sortie active. Le choix est mémorisé.
 
+Sous macOS, choisir une sortie redéfinit la sortie par défaut du système (c'est la voie qu'offre WebKit, qui ne permet pas de router la sortie d'une seule application) ; les récepteurs AirPlay n'apparaissent que lorsqu'ils sont actifs. Sous Windows, le routage est propre à l'application et sans effet sur le reste du système.
+
 À droite : vu-mètre par voie (graduation 0 à −48 dB, crête avec retention) et potard **LEVEL** (−∞ à +24 dB) — glisser vertical (Maj : pas fin), molette, double-clic = remise à 0 dB.
 
 ---
