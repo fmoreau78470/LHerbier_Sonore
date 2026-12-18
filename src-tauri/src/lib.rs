@@ -1,5 +1,52 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+/// Répertoires candidats pour la résolution des binaires externes (ffmpeg,
+/// ffprobe…) : le PATH du processus, complété des emplacements d'installation
+/// courants. Une app macOS lancée depuis le Finder reçoit un PATH minimal
+/// (/usr/bin:/bin:/usr/sbin:/sbin) qui ignore Homebrew — contrairement à
+/// `tauri dev` lancé depuis un terminal ; les candidates explicites couvrent
+/// Homebrew (Apple Silicon et Intel) et le système.
+fn candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+        let dir = PathBuf::from(extra);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Résout un nom de programme en chemin exécutable : premier candidat
+/// exécutable trouvé dans `candidate_dirs()`. Un nom contenant un séparateur
+/// est déjà un chemin et passe tel quel.
+fn resolve_program(name: &str) -> String {
+    if name.contains('/') || name.contains('\\') {
+        return name.to_string();
+    }
+    for dir in candidate_dirs() {
+        let candidate = dir.join(name);
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if meta.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    name.to_string()
+}
+
 /// Commande externe masquée : sous Windows, un processus console (ffmpeg,
 /// ffprobe…) lancé depuis une application fenêtrée ouvre sinon une invite
 /// cmd éphémère à chaque appel.
@@ -7,14 +54,14 @@ use std::path::{Path, PathBuf};
 fn new_command(program: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = std::process::Command::new(resolve_program(program));
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
 
 #[cfg(not(windows))]
 fn new_command(program: &str) -> std::process::Command {
-    std::process::Command::new(program)
+    std::process::Command::new(resolve_program(program))
 }
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{Method, Request, Response, StatusCode};
@@ -1635,4 +1682,33 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de L'Herbier sonore");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_trouve_ffprobe_dans_les_candidates() {
+        // Sur une machine de développement avec Homebrew, même avec un PATH
+        // minimal façon Finder, ffprobe doit être résolu.
+        let resolved = resolve_program("ffprobe");
+        assert!(
+            resolved.contains("ffprobe"),
+            "résolution inattendue : {resolved}"
+        );
+    }
+
+    #[test]
+    fn resolve_laisse_les_chemins_tels_quels() {
+        assert_eq!(resolve_program("/usr/bin/true"), "/usr/bin/true");
+        assert_eq!(resolve_program("C:\\tools\\ffmpeg.exe"), "C:\\tools\\ffmpeg.exe");
+    }
+
+    #[test]
+    fn resolve_renvoie_le_nom_si_introuvable() {
+        // Programme inexistant : le nom repart tel quel (l'appel échouera
+        // côté commande, message d'erreur inchangé).
+        assert_eq!(resolve_program("binaire-sans-existence-xyz"), "binaire-sans-existence-xyz");
+    }
 }
