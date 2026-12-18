@@ -749,11 +749,17 @@ fn set_default_output_device(name: String) -> Result<(), String> {
         }
 
         // Recherche du périphérique dont le nom correspond au choix.
+        // Comparaison souple (casse, espaces de bord) : les libellés système
+        // changent de formulation selon les versions de macOS, et certains
+        // pilotes ajoutent une espace finale (« eqMac Export »).
+        let wanted = name.trim().to_lowercase();
         let mut target: Option<AudioObjectID> = None;
         for &id in &device_ids {
-            if coreaudio_device_name(id).as_deref() == Some(name.as_str()) {
-                target = Some(id);
-                break;
+            if let Some(device_name) = coreaudio_device_name(id) {
+                if device_name.trim().to_lowercase() == wanted {
+                    target = Some(id);
+                    break;
+                }
             }
         }
         let Some(target) = target else {

@@ -413,6 +413,12 @@ async function applySinkId(ctx: AudioContext, deviceId: string): Promise<string 
   }
 }
 
+/** Le périphérique sauvegardé n'existe plus côté système (renommage après
+ * mise à jour macOS, débranchement…). */
+function isMissingDeviceError(err: string): boolean {
+  return err.includes('périphérique de sortie introuvable');
+}
+
 /** Conteneur de défilement interne de wavesurfer (l'« ascenseur »). */
 function getScrollContainer(ws: WaveSurfer): HTMLElement | null {
   return (
@@ -633,6 +639,14 @@ export default function WaveformPlayer({
   const [outputDeviceId, setOutputDeviceId] = useState(() => localStorage.getItem('herbier.outputDevice') ?? '');
   const outputDeviceIdRef = useRef(outputDeviceId);
   const [sinkError, setSinkError] = useState<string | null>(null);
+  // Repli automatique sur la sortie système quand le périphérique sauvegardé
+  // a disparu : ce drapeau empêche le routage qui suit le repli d'effacer le
+  // message ; un nouveau choix utilisateur le remet à zéro.
+  const sinkRevertedRef = useRef(false);
+  const handleOutputDeviceChange = useCallback((id: string) => {
+    sinkRevertedRef.current = false;
+    setOutputDeviceId(id);
+  }, []);
   const gainNodeRef = useRef<GainNode | null>(null);
   // Marqueurs de repérage du fichier courant : points posés au clavier (M),
   // jamais au clic de la forme d'onde, persistés par chemin dans
@@ -952,7 +966,19 @@ export default function WaveformPlayer({
       audioCtxRef.current = ctx;
       nodesRef.current = { source, limiter };
       gain.gain.value = dbToGain(monitorDb);
-      void applySinkId(ctx, outputDeviceIdRef.current).then((err) => setSinkError(err));
+      void applySinkId(ctx, outputDeviceIdRef.current).then((err) => {
+        if (err && isMissingDeviceError(err)) {
+          // Périphérique disparu : retour à la sortie système pour que le son
+          // reparte ; setOutputDeviceId relance le routage ci-dessous.
+          sinkRevertedRef.current = true;
+          setOutputDeviceId('');
+          setSinkError(
+            `périphérique « ${outputDeviceIdRef.current} » introuvable : sortie sur le périphérique système`,
+          );
+          return;
+        }
+        setSinkError(err);
+      });
     } catch {
       // Chaîne WebAudio indisponible : lecture au volume élément normal.
       setAnalysers([]);
@@ -1672,7 +1698,21 @@ export default function WaveformPlayer({
     }
     let cancelled = false;
     void applySinkId(ctx, outputDeviceId).then((err) => {
-      if (!cancelled) setSinkError(err);
+      if (cancelled) return;
+      if (err && isMissingDeviceError(err)) {
+        // Périphérique disparu (renommage après mise à jour macOS,
+        // débranchement…) : retour à la sortie système pour que le son
+        // reparte ; le message reste jusqu'au prochain choix utilisateur.
+        sinkRevertedRef.current = true;
+        setOutputDeviceId('');
+        setSinkError(
+          `périphérique « ${outputDeviceId} » introuvable : sortie sur le périphérique système`,
+        );
+        return;
+      }
+      if (outputDeviceId === '' && sinkRevertedRef.current) return; // garde le message du repli
+      sinkRevertedRef.current = false;
+      setSinkError(err);
     });
     return () => {
       cancelled = true;
@@ -1902,7 +1942,7 @@ export default function WaveformPlayer({
             normOnRegion={!!selRange}
             monitorDisabled={monitorNorm !== 'off'}
             outputDeviceId={outputDeviceId}
-            onOutputDeviceChange={setOutputDeviceId}
+            onOutputDeviceChange={handleOutputDeviceChange}
             sinkError={sinkError}
             peakDbfs={levels?.peakDbfs ?? null}
             lufsI={levels?.lufsI ?? null}
