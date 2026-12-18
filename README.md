@@ -159,6 +159,11 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.20 — Routage audio résilient au renommage des périphériques (18 décembre 2026)
+
+- **Recherche du périphérique par comparaison souple** (`set_default_output_device`, `src-tauri/src/lib.rs`) : le choix mémorisé (`herbier.outputDevice`) est le **nom système** du périphérique, comparé jusqu'ici par égalité exacte. Une mise à jour macOS renomme le son intégré (« Haut-parleurs de Mac mini » → « Haut-parleurs Mac mini ») et certains pilotes ajoutent une espace finale au libellé (ex. « eqMac Export ») : la correspondance échouait et la sortie était refusée (« périphérique de sortie introuvable »). La comparaison ignore désormais la casse et les espaces de bord.
+- **Repli automatique sur la sortie système** (`WaveformPlayer.tsx`) : si le périphérique sauvegardé n'existe plus côté système (renommage après mise à jour, débranchement…), l'app repasse automatiquement sur le **périphérique de sortie par défaut du système** au lieu de bloquer la lecture, avec le message « périphérique « … » introuvable : sortie sur le périphérique système » dans la bande de sortie ; le message reste affiché jusqu'au prochain choix dans le menu. Le repli s'applique aux deux points de routage : construction de la chaîne WebAudio et changement de périphérique.
+
 ### 0.1.19 — Sortie audio fonctionnelle sous macOS (17 décembre 2026)
 
 - **Choix du périphérique de sortie différencié par plateforme** (`WaveformPlayer.tsx`, `OutputPanel.tsx`, `src-tauri/src/lib.rs`) : sous Windows (WebView2) le routage reste assuré par `AudioContext.setSinkId` ; sous macOS, WKWebView n'expose pas `setSinkId` — le message « changement de sortie non pris en charge par ce moteur » s'affichait et le choix était inopérant. La sélection définit désormais le **périphérique de sortie par défaut du système** via la nouvelle commande Rust `set_default_output_device` (CoreAudio : `kAudioHardwarePropertyDefaultOutputDevice`, avec `coreaudio-sys`/`core-foundation-sys` en dépendances ciblées macOS) ; la webview suit ce défaut. Un libellé dans le menu signale ce comportement (« macOS : le choix redéfinit la sortie par défaut du système ») ; l'identifiant mémorisé (`herbier.outputDevice`) y est le nom système du périphérique.

@@ -46,6 +46,8 @@ Le bandeau au-dessus du panneau de catalogage affiche le périphérique de sorti
 
 Sous macOS, choisir une sortie redéfinit la sortie par défaut du système (c'est la voie qu'offre WebKit, qui ne permet pas de router la sortie d'une seule application) ; les récepteurs AirPlay n'apparaissent que lorsqu'ils sont actifs. Sous Windows, le routage est propre à l'application et sans effet sur le reste du système.
 
+Si le périphérique mémorisé n'existe plus (renommage après une mise à jour du système, périphérique débranché…), l'app repasse automatiquement sur le périphérique système et le signalé dans le bandeau : il suffit de rechoisir la sortie souhaitée dans le menu.
+
 À droite : vu-mètre par voie (graduation 0 à −48 dB, crête avec retention) et potard **LEVEL** (−∞ à +24 dB) — glisser vertical (Maj : pas fin), molette, double-clic = remise à 0 dB.
 
 ---
