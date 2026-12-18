@@ -159,6 +159,10 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.21 — Fichiers lisibles dans l'app installée : résolution de ffmpeg/ffprobe (18 décembre 2026)
+
+- **Binaires externes retrouvés même lancée depuis le Finder** (`new_command`, `src-tauri/src/lib.rs`) : dans l'app packagée, aucun fichier ne se chargeait (« Impossible de charger ce fichier ») alors que `tauri dev` fonctionnait. Cause : `ffprobe`/`ffmpeg` étaient résolus par le seul `PATH` du processus — une app macOS lancée depuis le Finder reçoit un `PATH` minimal (`/usr/bin:/bin:/usr/sbin:/sbin`) qui ignore Homebrew, là où un terminal le fournit complet. La commande résout désormais le programme contre le `PATH` complété de `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` et `/bin` ; affecte toutes les commandes externes (sonde ffprobe, mesure des niveaux, conversion AIFF, export). Tests unitaires dont un avec un `PATH` volontairement réduit façon Finder.
+
 ### 0.1.20 — Routage audio résilient au renommage des périphériques (18 décembre 2026)
 
 - **Recherche du périphérique par comparaison souple** (`set_default_output_device`, `src-tauri/src/lib.rs`) : le choix mémorisé (`herbier.outputDevice`) est le **nom système** du périphérique, comparé jusqu'ici par égalité exacte. Une mise à jour macOS renomme le son intégré (« Haut-parleurs de Mac mini » → « Haut-parleurs Mac mini ») et certains pilotes ajoutent une espace finale au libellé (ex. « eqMac Export ») : la correspondance échouait et la sortie était refusée (« périphérique de sortie introuvable »). La comparaison ignore désormais la casse et les espaces de bord.
