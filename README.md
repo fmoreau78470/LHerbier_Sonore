@@ -10,6 +10,22 @@ Esprit d'atelier d'écoute soigné, simple et **non destructif** : les fichiers 
 
 ---
 
+## Publications (releases)
+
+Chaque version est publiée sur [GitHub Releases](https://github.com/fmoreau78470/LHerbier_Sonore/releases) par le workflow CI (`.github/workflows/release.yml`, déclenché par le tag `vX.Y.Z`), avec en pièces jointes :
+
+| Fichier | Plateforme | Rôle |
+|---|---|---|
+| `LHerbierSonore_X.Y.Z_universal.dmg` | macOS | Image disque à installer — un seul binaire pour Intel et Apple Silicon. |
+| `LHerbierSonore_X.Y.Z_x64-setup.exe` | Windows | Installateur interactif (assistant, désinstallation depuis les Paramètres). |
+| `LHerbierSonore_X.Y.Z_x64_en-US.msi` | Windows | Même programme au format Windows Installer : installation silencieuse ou déployable sur un parc (GPO/Intune). |
+| `LHerbierSonore_universal.app.tar.gz` | macOS | Application brute, à décompresser et glisser dans Applications — format servi à la mise à jour automatique. |
+| `Source code (zip / tar.gz)` | — | Instantanés du code au moment du tag, ajoutés automatiquement par GitHub. |
+
+Le descriptif affiché au-dessus des pièces jointes de chaque release est entretenu dans le champ `releaseBody` de `.github/workflows/release.yml` ; pensez à le maintenir en même temps que cette section si les formats de bundles évoluent.
+
+---
+
 ## Architecture
 
 | Couche | Technologie |

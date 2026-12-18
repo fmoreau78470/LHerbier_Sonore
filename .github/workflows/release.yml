@@ -42,7 +42,16 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'LHerbier sonore ${{ github.ref_name }}'
-          releaseBody: 'Voir le journal des évolutions dans le README pour le détail des changements.'
+          releaseBody: |
+            **Pièces jointes**
+
+            - `LHerbierSonore_${{ github.ref_name }}_universal.dmg` — macOS (Intel et Apple Silicon) : image disque à installer.
+            - `LHerbierSonore_${{ github.ref_name }}_x64-setup.exe` — Windows (64 bits) : installateur interactif (assistant).
+            - `LHerbierSonore_${{ github.ref_name }}_x64_en-US.msi` — Windows (64 bits) : installation silencieuse ou déployable sur un parc (GPO/Intune).
+            - `LHerbierSonore_universal.app.tar.gz` — macOS : application brute, à décompresser et glisser dans Applications (format servi à la mise à jour automatique).
+            - `Source code (zip / tar.gz)` — instantanés du code au moment du tag, ajoutés automatiquement par GitHub.
+
+            Le détail des changements figure dans le [journal des évolutions du README](https://github.com/fmoreau78470/LHerbier_Sonore#journal-des-%C3%A9volutions).
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
