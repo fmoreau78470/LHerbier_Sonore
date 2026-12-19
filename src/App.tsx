@@ -31,6 +31,17 @@ export default function App() {
   const [outputFormat, setOutputFormat] = useState<OutputFormat>(
     () => (localStorage.getItem('herbier.outputFormat') as OutputFormat) || 'source',
   );
+  // Les préréglages d'export (menu du bouton « Exporter l'extrait ») écrivent
+  // directement `herbier.outputFormat` : resynchronisation sur l'événement
+  // `herbier:settings` pour que l'aperçu du nom final suive immédiatement.
+  useEffect(() => {
+    const sync = () =>
+      setOutputFormat(
+        (localStorage.getItem('herbier.outputFormat') as OutputFormat | null) || 'source',
+      );
+    window.addEventListener('herbier:settings', sync);
+    return () => window.removeEventListener('herbier:settings', sync);
+  }, []);
   /** Sources déjà exportées au moins une fois (marqueur « traité » de la liste). */
   const [processedFiles, setProcessedFiles] = useState<string[]>(() => {
     try {

@@ -69,6 +69,10 @@ Quand le nom du fichier suit déjà `CatID[-UserCategory]_FXName_CreatorID[_Sour
 - Destination : soit l'**arborescence UCS** (racine réglée dans les Paramètres, sous-dossier par catégorie de 1er niveau), soit une boîte de dialogue à chaque export.
 - Format : comme la source, WAV 32 bits flottant / 24 / 16 bits, FLAC 24 bits.
 - Normalisation : Off / **dBFS** (pic) / **LUFS** (intégrée), cible réglable ; passe-haut optionnel (80/100/120 Hz).
+- **Bouton d'export splité** : la zone principale (« Exporter l'extrait ») exporte avec les réglages courants, comme avant ; le **chevron** à droite ouvre un menu contextuel au-dessus du bouton listant les **préréglages d'export**.
+  - **Préréglages intégrés** : *Brut / Archive · Comme la source*, *Nettoyage vent HPF 80 Hz · -1 dBFS*, *Diffusion / Montage · -14 LUFS*. Un clic sur une ligne **applique** le préréglage (format, passe-haut, normalisation et cible, micro-fondus — les mêmes réglages que les Paramètres) et le marque « — actif » quand ses valeurs correspondent aux réglages courants ; le bouton **Export** de la ligne **applique puis exporte** immédiatement.
+  - **Personnalisation** : « Nouveau préréglage (réglages actuels)… » enregistre les réglages d'export courants sous un nom ; les préréglages personnalisés se suppriment avec `×`. Préréglages et dernier préréglage utilisé sont mémorisés d'une session à l'autre.
+  - Le chevron reste accessible quand l'export est verrouillé (aucun CatID) pour consulter ou appliquer un préréglage. Le renommage (« Renommer le fichier ») et l'archivage (« Archiver »), sans réencodage, ne sont pas affectés par les préréglages.
 - **Métadonnées écrites** : `title` (FXName), `artist` (CreatorID), `album` (SourceID), `genre` (CatID + libellé), plus les frames ID3 `UCS_CatID`, `UCS_Category`, `UCS_SubCategory`, `UCS_Keywords`, `UCS_Location`, `UCS_Recorder`, `UCS_Microphone`, `UCS_MicPerspective` — lisibles dans Reaper et Soundminer.
 - Après l'export, le fichier source est marqué « traité » (coche dans la liste).
 

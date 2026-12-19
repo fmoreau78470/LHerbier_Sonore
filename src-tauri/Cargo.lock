@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "lherbier-sonore"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "core-foundation-sys",
  "coreaudio-sys",

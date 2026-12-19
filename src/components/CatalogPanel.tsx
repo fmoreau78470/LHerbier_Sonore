@@ -15,6 +15,16 @@ import {
   sanitizeFileNamePart,
   searchCategories,
 } from '../utils/ucsHelpers';
+import {
+  applyPreset,
+  deleteCustomPreset,
+  describePreset,
+  getAllPresets,
+  readCurrentExportSettings,
+  saveCurrentAsPreset,
+  settingsMatch,
+} from '../utils/exportPresets';
+import type { ExportPreset } from '../utils/exportPresets';
 import type { RegionSelection } from './WaveformPlayer';
 import AutocompleteInput, { rememberHistory } from './AutocompleteInput';
 
@@ -81,6 +91,21 @@ export default function CatalogPanel({
   );
   const [activeSuggestion, setActiveSuggestion] = useState(0);
   const keywordInputRef = useRef<HTMLInputElement | null>(null);
+  // Menu des préréglages d'export (chevron du bouton d'export).
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presets, setPresets] = useState<ExportPreset[]>(() => getAllPresets());
+  const [currentExportSettings, setCurrentExportSettings] = useState(() =>
+    readCurrentExportSettings(),
+  );
+  const [presetNameDraft, setPresetNameDraft] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
+  const presetMenuRef = useRef<HTMLDivElement | null>(null);
+
+  /** Relecture des préréglages et des réglages courants depuis le localStorage. */
+  const refreshPresetState = () => {
+    setPresets(getAllPresets());
+    setCurrentExportSettings(readCurrentExportSettings());
+  };
 
   // Resynchronisation du coupe-bas quand les Paramètres le modifient.
   useEffect(() => {
@@ -89,6 +114,64 @@ export default function CatalogPanel({
     window.addEventListener('herbier:settings', sync);
     return () => window.removeEventListener('herbier:settings', sync);
   }, []);
+
+  // Le menu reflète toujours les réglages à jour (modale Paramètres, autre
+  // application de préréglage) pour marquer correctement le préréglage actif.
+  useEffect(() => {
+    const sync = () => setCurrentExportSettings(readCurrentExportSettings());
+    window.addEventListener('herbier:settings', sync);
+    return () => window.removeEventListener('herbier:settings', sync);
+  }, []);
+
+  // Menu ouvert : état à jour, fermeture au clic extérieur et sur Échap.
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    refreshPresetState();
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (presetMenuRef.current && !presetMenuRef.current.contains(e.target as Node)) {
+        setPresetMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPresetMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [presetMenuOpen]);
+
+  /** Applique un préréglage (réglages persistés + notification Paramètres/badge). */
+  const choosePreset = (preset: ExportPreset) => {
+    applyPreset(preset);
+    refreshPresetState();
+  };
+
+  /** Applique puis exporte immédiatement avec le préréglage choisi. */
+  const exportWithPreset = (preset: ExportPreset) => {
+    applyPreset(preset);
+    setPresetMenuOpen(false);
+    // exportRegion relit le localStorage au démarrage : les valeurs du
+    // préréglage viennent d'être écrites, l'export les utilise telles quelles.
+    if (!exporting) void exportRegion();
+  };
+
+  /** Enregistre les réglages d'export courants comme préréglage personnalisé. */
+  const commitPreset = () => {
+    if (!presetNameDraft.trim()) return;
+    saveCurrentAsPreset(presetNameDraft);
+    setPresetNameDraft('');
+    setSavingPreset(false);
+    refreshPresetState();
+  };
+
+  /** Supprime un préréglage personnalisé. */
+  const removePreset = (id: string) => {
+    deleteCustomPreset(id);
+    refreshPresetState();
+  };
 
   const suggestions = useMemo(() => searchCategories(CATEGORIES, catQuery), [catQuery]);
 
@@ -768,24 +851,156 @@ export default function CatalogPanel({
               HPF {highPassHz} Hz
             </span>
           )}
-          <button
-            className="btn btn-primary flex-1"
-            onClick={exportRegion}
-            disabled={exporting || !exportPath || !selectedCat}
-            title={
-              isUcsSource
-                ? 'Fichier déjà conforme UCS : il sera renommé sur place (sans réencodage)'
-                : region
-                  ? 'Exporter la région sélectionnée'
-                  : 'Aucune région tracée : le fichier entier sera exporté'
-            }
-          >
-            {exporting
-              ? 'Export en cours…'
-              : isUcsSource
-                ? 'Renommer le fichier'
-                : 'Exporter l’extrait'}
-          </button>
+          {/* Bouton d'export splité : clic = export avec les réglages
+              courants ; chevron = menu des préréglages d'export. */}
+          <div className="relative flex-1 flex" ref={presetMenuRef}>
+            <button
+              className="btn btn-primary flex-1"
+              style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0, borderRight: 'none' }}
+              onClick={exportRegion}
+              disabled={exporting || !exportPath || !selectedCat}
+              title={
+                isUcsSource
+                  ? 'Fichier déjà conforme UCS : il sera renommé sur place (sans réencodage)'
+                  : region
+                    ? 'Exporter la région sélectionnée'
+                    : 'Aucune région tracée : le fichier entier sera exporté'
+              }
+            >
+              {exporting
+                ? 'Export en cours…'
+                : isUcsSource
+                  ? 'Renommer le fichier'
+                  : 'Exporter l’extrait'}
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, paddingLeft: 8, paddingRight: 8 }}
+              onClick={() => setPresetMenuOpen((o) => !o)}
+              disabled={exporting}
+              title="Préréglages d’export (appliquer un réglage enregistré, en créer, en supprimer)"
+              aria-haspopup="menu"
+              aria-expanded={presetMenuOpen}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path
+                  d="M1 3l4 4 4-4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {presetMenuOpen && (
+              <div
+                className="absolute bottom-full mb-1 w-full rounded-lg overflow-y-auto z-20 flex flex-col"
+                role="menu"
+                style={{
+                  background: 'var(--bg-elev)',
+                  border: '1px solid var(--border)',
+                  maxHeight: 300,
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                }}
+              >
+                {presets.map((preset) => {
+                  const active = settingsMatch(preset, currentExportSettings);
+                  return (
+                    <div key={preset.id} className="flex items-stretch" role="none">
+                      <button
+                        className="suggestion flex-1"
+                        role="menuitem"
+                        style={{ textAlign: 'left', flexDirection: 'column', alignItems: 'stretch', gap: 2 }}
+                        title={`Appliquer ce préréglage (réglages d'export des Paramètres) : ${describePreset(preset)}`}
+                        onClick={() => choosePreset(preset)}
+                      >
+                        <span
+                          className="text-xs font-medium"
+                          style={active ? { color: 'var(--accent-strong)' } : undefined}
+                        >
+                          {preset.name}
+                          {active ? ' — actif' : ''}
+                        </span>
+                        <span className="text-[10px]" style={{ color: 'var(--text-faint)' }}>
+                          {describePreset(preset)}
+                        </span>
+                      </button>
+                      <button
+                        className="text-xs px-2"
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-soft)' }}
+                        title={`Exporter immédiatement avec « ${preset.name} »`}
+                        onClick={() => exportWithPreset(preset)}
+                      >
+                        Export
+                      </button>
+                      {preset.custom && (
+                        <button
+                          className="text-sm px-2"
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-faint)' }}
+                          title="Supprimer ce préréglage personnalisé"
+                          onClick={() => removePreset(preset.id)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                <div style={{ borderTop: '1px solid var(--border)' }}>
+                  {savingPreset ? (
+                    <div className="flex items-center gap-1 p-2" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        className="input flex-1 text-xs"
+                        autoFocus
+                        placeholder="Nom du préréglage"
+                        maxLength={40}
+                        value={presetNameDraft}
+                        onChange={(e) => setPresetNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitPreset();
+                          } else if (e.key === 'Escape') {
+                            setSavingPreset(false);
+                            setPresetNameDraft('');
+                          }
+                        }}
+                      />
+                      <button
+                        className="btn text-xs"
+                        onClick={commitPreset}
+                        disabled={!presetNameDraft.trim()}
+                      >
+                        Enregistrer
+                      </button>
+                      <button
+                        className="btn text-xs"
+                        onClick={() => {
+                          setSavingPreset(false);
+                          setPresetNameDraft('');
+                        }}
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="w-full text-left px-3 py-2 text-xs"
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-soft)' }}
+                      title="Enregistrer les réglages d’export actuels (Paramètres) comme nouveau préréglage"
+                      onClick={() => {
+                        setSavingPreset(true);
+                        setPresetNameDraft('');
+                      }}
+                    >
+                      Nouveau préréglage (réglages actuels)…
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
           {isUcsSource && (
             <button
               className="btn flex-1"
