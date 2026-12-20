@@ -179,6 +179,10 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.1.24 — Vérification des mises à jour à chaque démarrage (20 décembre 2026)
+
+- **Badge de mise à jour affiché automatiquement au démarrage** (`src/utils/updates.ts`, `Header.tsx`) : le throttle de 24 h (`herbier.lastUpdateCheck` en localStorage) était supprimé — il enregistrait l'horodatage même quand aucune vérification n'était refaite et masquait le badge « Mise à jour disponible » au lancement. La dernière version publiée est désormais lue sur l'API GitHub Releases **à chaque démarrage** (une requête par lancement, très en dessous du quota API). Le **badge de version est cliquable** : il relance le contrôle à la demande avec retour transitoire « Vérification… », « À jour » ou « Vérification impossible ». Le badge de mise à jour porte le libellé « Mise à jour disponible », avec la version et la première ligne des notes en info-bulle ; un clic ouvre la page des releases via la commande Rust `open_url`. Doc README et mode d'emploi mises à jour en conséquence.
+
 ### 0.1.23 — Vérification des prérequis dans le setup Windows et résolution FFmpeg WinGet (20 décembre 2026)
 
 - **Vérification automatique de FFmpeg/ffprobe dans l'installateur Windows NSIS** (`src-tauri/windows/hooks.nsh`, `src-tauri/tauri.conf.json` → `bundle.windows.nsis.installerHooks`) : avant la copie des fichiers, le hook `NSIS_HOOK_PREINSTALL` contrôle la présence de `ffmpeg.exe` et `ffprobe.exe` via PowerShell 32 bits (`$SYSDIR\WindowsPowerShell\v1.0\powershell.exe`) en lisant les `PATH` **`Machine` + `User`** depuis le registre (évite les faux négatifs quand le `PATH` hérité est obsolète). Si absents et `winget` disponible, propose d'installer `Gyan.FFmpeg` automatiquement (console visible) puis revérifie ; en cas de refus, d'échec ou d'absence de `winget`, affiche les instructions manuelles avec choix OK/Annuler. Le mode silencieux (`/S`) reste non bloquant (`/SD IDNO` / `/SD IDOK`). WebView2 Runtime est déjà géré par Tauri (`downloadBootstrapper`) ; le paquet MSI reste non interactif pour les déploiements GPO/Intune.
