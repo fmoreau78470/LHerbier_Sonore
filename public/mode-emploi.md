@@ -21,7 +21,7 @@ Esprit d'atelier d'écoute : **non destructif**. Les fichiers originaux ne sont 
 
 | Zone | Rôle |
 |---|---|
-| En-tête | Nom de l'application, badge de version, **Mode d'emploi**, Paramètres, bascule de thème. Un badge « Mise à jour » apparaît quand une version plus récente est publiée sur GitHub. |
+| En-tête | Nom de l'application, badge de version (cliquable pour forcer la vérification des mises à jour), **Mode d'emploi**, Paramètres, bascule de thème. Un badge « Mise à jour disponible » apparaît quand une version plus récente est publiée sur GitHub. |
 | Panneau de gauche | Bibliothèque : dossiers mémorisés et fichiers isolés. Une coche verte marque les fichiers déjà exportés au moins une fois (cliquer dessus pour la réinitialiser). |
 | Lecteur (centre) | Forme d'onde ou spectrogramme, timeline, régions, marqueurs de repérage, transport, gain d'écoute. |
 | Panneau de droite | Catalogage UCS, métadonnées techniques, aperçu du nom et export. Le **rack de sortie** (périphérique, vu-mètre, potard LEVEL) est replié au-dessus du catalogue, déplié au survol. |
@@ -91,7 +91,7 @@ Tous les réglages sont persistés et relus au moment de l'export.
 
 ## Mises à jour
 
-L'application vérifie sur GitHub (dépôt `fmoreau78470/LHerbier_Sonore`, page des versions) qu'une version plus récente que la vôtre est publiée, au plus tard une fois par 24 heures. Si oui, un badge « Mise à jour » apparaît dans l'en-tête, à côté du numéro de version : cliquez dessus pour ouvrir la page des versions dans votre navigateur et télécharger la nouvelle version. Rien n'est installé automatiquement.
+L'application vérifie sur GitHub (dépôt `fmoreau78470/LHerbier_Sonore`, page des versions) qu'une version plus récente que la vôtre est publiée, au plus tard une fois par 24 heures. Si oui, un badge « Mise à jour disponible » apparaît dans l'en-tête, à côté du numéro de version : cliquez dessus pour ouvrir la page des versions dans votre navigateur et télécharger la nouvelle version. Rien n'est installé automatiquement. Vous pouvez aussi cliquer sur le **badge de version** pour forcer une vérification immédiate (sans attendre les 24 heures) : l'en-tête affiche alors « Vérification… », puis « À jour » ou « Vérification impossible ».
 
 ---
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 
@@ -18,6 +18,9 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
   // Mise à jour disponible (vérification GitHub au démarrage, au plus une
   // fois par 24 h), sinon null.
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  // Vérification à la demande (clic sur le badge de version) : force le
+  // contrôle hors throttle de 24 h et donne un retour immédiat.
+  const [checkState, setCheckState] = useState<'checking' | 'upToDate' | 'error' | null>(null);
   useEffect(() => {
     getVersion()
       .then((v) => {
@@ -27,6 +30,22 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
       .then((info) => setUpdate(info))
       .catch(() => {});
   }, []);
+  const checkNow = useCallback(() => {
+    if (!version || checkState === 'checking') return;
+    setCheckState('checking');
+    checkForUpdate(version, true)
+      .then((info) => {
+        setUpdate(info);
+        setCheckState(info ? null : 'upToDate');
+      })
+      .catch(() => setCheckState('error'));
+  }, [version, checkState]);
+  // Les retours « À jour » / « Vérification impossible » sont transitoires.
+  useEffect(() => {
+    if (checkState !== 'upToDate' && checkState !== 'error') return;
+    const timer = setTimeout(() => setCheckState(null), 5000);
+    return () => clearTimeout(timer);
+  }, [checkState]);
   return (
     <header
       className="flex items-center justify-between px-5 py-3 border-b"
@@ -44,16 +63,42 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
           <h1 className="text-base font-semibold leading-tight">
             L&rsquo;Herbier sonore
             {version && (
-              <span
+              <button
+                onClick={checkNow}
                 className="ml-2 text-[10px] font-normal tabular-nums px-1.5 py-0.5 rounded"
                 style={{
                   color: 'var(--text-faint)',
                   border: '1px solid var(--border)',
                   verticalAlign: '2px',
+                  cursor: 'pointer',
                 }}
-                title="Version de l'application"
+                title="Version de l'application — cliquer pour vérifier les mises à jour"
               >
                 v{version}
+              </button>
+            )}
+            {checkState === 'checking' && (
+              <span
+                className="ml-2 text-[10px] font-normal px-1.5 py-0.5 rounded"
+                style={{ color: 'var(--text-faint)', verticalAlign: '2px' }}
+              >
+                Vérification…
+              </span>
+            )}
+            {checkState === 'upToDate' && (
+              <span
+                className="ml-2 text-[10px] font-normal px-1.5 py-0.5 rounded"
+                style={{ color: 'var(--text-faint)', verticalAlign: '2px' }}
+              >
+                À jour
+              </span>
+            )}
+            {checkState === 'error' && (
+              <span
+                className="ml-2 text-[10px] font-normal px-1.5 py-0.5 rounded"
+                style={{ color: 'var(--text-faint)', verticalAlign: '2px' }}
+              >
+                Vérification impossible
               </span>
             )}
             {update && (
@@ -73,7 +118,7 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
                   void invoke('open_url', { url: RELEASES_URL }).catch(() => {});
                 }}
               >
-                Mise à jour {update.latestVersion}
+                Mise à jour disponible
               </button>
             )}
           </h1>
