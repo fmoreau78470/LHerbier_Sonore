@@ -17,12 +17,12 @@ Chaque version est publiée sur [GitHub Releases](https://github.com/fmoreau7847
 | Fichier | Plateforme | Rôle |
 |---|---|---|
 | `LHerbierSonore_X.Y.Z_universal.dmg` | macOS | Image disque à installer — un seul binaire pour Intel et Apple Silicon. |
-| `LHerbierSonore_X.Y.Z_x64-setup.exe` | Windows | Installateur interactif (assistant, désinstallation depuis les Paramètres). |
-| `LHerbierSonore_X.Y.Z_x64_en-US.msi` | Windows | Même programme au format Windows Installer : installation silencieuse ou déployable sur un parc (GPO/Intune). |
+| `LHerbierSonore_X.Y.Z_x64-setup.exe` | Windows | Installateur interactif (assistant, désinstallation depuis les Paramètres). Vérifie la présence de **FFmpeg/ffprobe** avant installation (propose `winget install Gyan.FFmpeg` si absent ; non bloquant en `/S`). WebView2 Runtime est géré nativement par Tauri (`downloadBootstrapper`). |
+| `LHerbierSonore_X.Y.Z_x64_en-US.msi` | Windows | Même programme au format Windows Installer : installation silencieuse ou déployable sur un parc (GPO/Intune). Sans invite interactive (déployer `Gyan.FFmpeg` séparément). |
 | `LHerbierSonore_universal.app.tar.gz` | macOS | Application brute, à décompresser et glisser dans Applications — format servi à la mise à jour automatique. |
 | `Source code (zip / tar.gz)` | — | Instantanés du code au moment du tag, ajoutés automatiquement par GitHub. |
 
-Le descriptif affiché au-dessus des pièces jointes de chaque release est entretenu dans le champ `releaseBody` de `.github/workflows/release.yml` ; pensez à le maintenir en même temps que cette section si les formats de bundles évoluent.
+Le descriptif affiché au-dessus des pièces jointes de chaque release est entretenu dans le champ `releaseBody` de `.github/workflows/release.yml` ; pensez à le maintenir en même temps que cette section si les formats de bundles évoluent. *(Sous Windows, les exécutables CI n'étant pas encore signés numériquement, SmartScreen peut afficher un avertissement au premier lancement : « Informations complémentaires » → « Exécuter quand même ».)*
 
 ---
 
@@ -159,8 +159,10 @@ Rien d'autre : la première compilation Rust télécharge toutes les crates, pui
 
 ### 3. Points d'attention selon la machine
 
-- **FFmpeg introuvable** : l'application appelle `ffmpeg`/`ffprobe` depuis le PATH. Vérifier avec `ffmpeg -version` dans un *nouveau* terminal ; sinon ajouter le dossier d'installation au PATH.
+- **FFmpeg introuvable** : l'application appelle `ffmpeg`/`ffprobe` depuis le `PATH` (complété des emplacements Homebrew sous macOS, et WinGet `Links`/`Packages\Gyan.FFmpeg*\*\bin`, Chocolatey et Scoop sous Windows). Sous Windows, l'installateur NSIS (`-setup.exe`) vérifie automatiquement leur présence et propose l'installation via `winget`. Vérifier avec `ffmpeg -version` et `ffprobe -version` dans un *nouveau* terminal.
 - **Windows / erreur `link.exe failed`** : les Build Tools C++ (étape 1) manquent ; relancer l'installation de la charge `VCTools` et rouvrir le terminal.
+- **Windows / toolchain MinGW (`x86_64-pc-windows-gnu`)** : si `cargo`, `rustc` ou `gcc` semblent introuvables dans un terminal déjà ouvert, recharger le `PATH` combiné (`User` + `Machine`). Dans `src-tauri/Cargo.toml`, `crate-type = ["rlib"]` évite la limite PE/COFF de 65 535 symboles exportés (`ld.exe: error: export ordinal too large`) provoquée par `cdylib` sous MinGW.
+- **Déploiement d'une release** : suivre les consignes de [AGENTS.md](AGENTS.md) — après le push d'un tag `vX.Y.Z`, vérifier le run GitHub Actions jusqu'à sa fin (`success`) et confirmer que la release est publiée (`draft: false`) avec toutes ses pièces jointes.
 - **macOS première exécution** : macOS peut demander d'autoriser l'app dans Réglages → Confidentialité et sécurité (Gatekeeper) ; les cibles officielles sont `aarch64-apple-darwin` (Apple Silicon) et `x86_64-apple-darwin`.
 - **Port 5173 occupé** : Vite doit écouter strictement sur 5173 (configuré dans `vite.config.ts`) ; libérer le port ou ajuster `devUrl` dans `src-tauri/tauri.conf.json` en même temps.
 - **AIFF** : la pré-écoute convertit à la volée via FFmpeg — sans FFmpeg dans le PATH, les AIFF ne se chargeront pas (WAV/FLAC/MP3 restent lisibles).
@@ -176,6 +178,12 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 3. Rouvrir le terminal et vérifier `node --version`.
 
 ## Journal des évolutions
+
+### 0.1.23 — Vérification des prérequis dans le setup Windows et résolution FFmpeg WinGet (20 décembre 2026)
+
+- **Vérification automatique de FFmpeg/ffprobe dans l'installateur Windows NSIS** (`src-tauri/windows/hooks.nsh`, `src-tauri/tauri.conf.json` → `bundle.windows.nsis.installerHooks`) : avant la copie des fichiers, le hook `NSIS_HOOK_PREINSTALL` contrôle la présence de `ffmpeg.exe` et `ffprobe.exe` via PowerShell 32 bits (`$SYSDIR\WindowsPowerShell\v1.0\powershell.exe`) en lisant les `PATH` **`Machine` + `User`** depuis le registre (évite les faux négatifs quand le `PATH` hérité est obsolète). Si absents et `winget` disponible, propose d'installer `Gyan.FFmpeg` automatiquement (console visible) puis revérifie ; en cas de refus, d'échec ou d'absence de `winget`, affiche les instructions manuelles avec choix OK/Annuler. Le mode silencieux (`/S`) reste non bloquant (`/SD IDNO` / `/SD IDOK`). WebView2 Runtime est déjà géré par Tauri (`downloadBootstrapper`) ; le paquet MSI reste non interactif pour les déploiements GPO/Intune.
+- **Résolution FFmpeg/ffprobe étendue sous Windows** (`candidate_dirs`, `resolve_program` dans `src-tauri/src/lib.rs`) : ajout de l'extension `.exe` lors de la recherche Windows et ajout des dossiers courants WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Links` et `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin`), Chocolatey (`%ProgramData%\chocolatey\bin`) et Scoop (`%USERPROFILE%\scoop\shims`). L'application retrouve ainsi immédiatement `ffmpeg.exe`/`ffprobe.exe` même lancée depuis la fin du setup juste après `winget`, sans redémarrage de session.
+- **Build Windows MinGW & suivi des releases** (déjà intégrés depuis `1f7a98b` / `ea10978`) : passage de `crate-type` à `["rlib"]` dans `src-tauri/Cargo.toml` pour éviter l'erreur MinGW `ld.exe: error: export ordinal too large`, alignement de `package-lock.json` (`0.1.18` → `0.1.22` puis `0.1.23`), et ajout de [AGENTS.md](AGENTS.md) imposant la vérification complète de la disponibilité des releases GitHub après chaque push de tag.
 
 ### 0.1.22 — Préréglages d'export dans le bouton « Exporter l'extrait » (19 décembre 2026)
 

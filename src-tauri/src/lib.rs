@@ -4,16 +4,55 @@ use std::path::{Path, PathBuf};
 /// ffprobe…) : le PATH du processus, complété des emplacements d'installation
 /// courants. Une app macOS lancée depuis le Finder reçoit un PATH minimal
 /// (/usr/bin:/bin:/usr/sbin:/sbin) qui ignore Homebrew — contrairement à
-/// `tauri dev` lancé depuis un terminal ; les candidates explicites couvrent
-/// Homebrew (Apple Silicon et Intel) et le système.
+/// `tauri dev` lancé depuis un terminal ; sous Windows, une app lancée depuis
+/// l'installateur juste après `winget install Gyan.FFmpeg` peut hériter d'un
+/// PATH obsolète.
 fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
+    #[cfg(unix)]
     for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
         let dir = PathBuf::from(extra);
         if !dirs.contains(&dir) {
             dirs.push(dir);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let winget_root = PathBuf::from(&local_app_data).join("Microsoft").join("WinGet");
+            let links = winget_root.join("Links");
+            if !dirs.contains(&links) {
+                dirs.push(links);
+            }
+            if let Ok(pkgs) = std::fs::read_dir(winget_root.join("Packages")) {
+                for pkg in pkgs.flatten() {
+                    let pkg_name = pkg.file_name().to_string_lossy().to_ascii_lowercase();
+                    if pkg_name.starts_with("gyan.ffmpeg") {
+                        if let Ok(subs) = std::fs::read_dir(pkg.path()) {
+                            for sub in subs.flatten() {
+                                let bin = sub.path().join("bin");
+                                if bin.is_dir() && !dirs.contains(&bin) {
+                                    dirs.push(bin);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(program_data) = std::env::var("ProgramData") {
+            let choco = PathBuf::from(program_data).join("chocolatey").join("bin");
+            if !dirs.contains(&choco) {
+                dirs.push(choco);
+            }
+        }
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            let scoop = PathBuf::from(user_profile).join("scoop").join("shims");
+            if !dirs.contains(&scoop) {
+                dirs.push(scoop);
+            }
         }
     }
     dirs
@@ -26,8 +65,17 @@ fn resolve_program(name: &str) -> String {
     if name.contains('/') || name.contains('\\') {
         return name.to_string();
     }
+    #[cfg(windows)]
+    let file_name = if name.to_ascii_lowercase().ends_with(".exe") {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    #[cfg(not(windows))]
+    let file_name = name.to_string();
+
     for dir in candidate_dirs() {
-        let candidate = dir.join(name);
+        let candidate = dir.join(&file_name);
         if let Ok(meta) = std::fs::metadata(&candidate) {
             #[cfg(unix)]
             {
