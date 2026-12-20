@@ -15,11 +15,10 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
   const isDark = theme === 'dark';
   // Version lue de tauri.conf.json (API Tauri) ; vide tant que non chargée.
   const [version, setVersion] = useState('');
-  // Mise à jour disponible (vérification GitHub au démarrage, au plus une
-  // fois par 24 h), sinon null.
+  // Mise à jour disponible (vérification GitHub à chaque démarrage), sinon null.
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  // Vérification à la demande (clic sur le badge de version) : force le
-  // contrôle hors throttle de 24 h et donne un retour immédiat.
+  // Vérification à la demande (clic sur le badge de version) : même contrôle,
+  // avec retour immédiat.
   const [checkState, setCheckState] = useState<'checking' | 'upToDate' | 'error' | null>(null);
   useEffect(() => {
     getVersion()
@@ -33,7 +32,7 @@ export default function Header({ theme, onToggleTheme, onOpenSettings, onOpenHel
   const checkNow = useCallback(() => {
     if (!version || checkState === 'checking') return;
     setCheckState('checking');
-    checkForUpdate(version, true)
+    checkForUpdate(version)
       .then((info) => {
         setUpdate(info);
         setCheckState(info ? null : 'upToDate');

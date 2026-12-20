@@ -91,7 +91,7 @@ Tous les réglages sont persistés et relus au moment de l'export.
 
 ## Mises à jour
 
-L'application vérifie sur GitHub (dépôt `fmoreau78470/LHerbier_Sonore`, page des versions) qu'une version plus récente que la vôtre est publiée, au plus tard une fois par 24 heures. Si oui, un badge « Mise à jour disponible » apparaît dans l'en-tête, à côté du numéro de version : cliquez dessus pour ouvrir la page des versions dans votre navigateur et télécharger la nouvelle version. Rien n'est installé automatiquement. Vous pouvez aussi cliquer sur le **badge de version** pour forcer une vérification immédiate (sans attendre les 24 heures) : l'en-tête affiche alors « Vérification… », puis « À jour » ou « Vérification impossible ».
+L'application vérifie sur GitHub (dépôt `fmoreau78470/LHerbier_Sonore`, page des versions) qu'une version plus récente que la vôtre est publiée, à chaque démarrage. Si oui, un badge « Mise à jour disponible » apparaît dans l'en-tête, à côté du numéro de version : cliquez dessus pour ouvrir la page des versions dans votre navigateur et télécharger la nouvelle version. Rien n'est installé automatiquement. Vous pouvez aussi cliquer sur le **badge de version** pour relancer le contrôle à la demande : l'en-tête affiche alors « Vérification… », puis « À jour » ou « Vérification impossible ».
 
 ---
 
