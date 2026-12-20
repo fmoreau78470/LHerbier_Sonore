@@ -1637,6 +1637,307 @@ fn export_region_impl(request: ExportRequest) -> Result<ExportResult, String> {
     })
 }
 
+// --- Indexation UCS ---
+//
+// Index persistant des sources UCS, en deux passes :
+// 1. passe rapide : parcours récursif des extensions audio (AUDIO_EXTENSIONS),
+//    stat (mtime + size) et découpage du nom de fichier UCS
+//    `CatID[-UserCategory]_FXName_CreatorID_SourceID_Recorder_Microphone.ext`,
+//    avec drapeaux de cohérence (nom UCS, balises, dossier) ;
+// 2. passe métadonnées : lecture ffprobe des balises `UCS_*` et du commentaire,
+//    UNIQUEMENT pour les entrées nouvelles ou modifiées (mtime/size), ou en cas
+//    de réindexation forcée.
+//
+// Le cache est un JSON dans le dossier de données applicatives Tauri, indexé
+// par chemin : les entrées dont le fichier a disparu sont purgées, celles dont
+// mtime/size ne correspondent plus (ou en erreur de lecture) sont réindexées.
+
+/// Champs du nom de fichier UCS.
+struct UcsNameParts {
+    cat_id: String,
+    user_category: Option<String>,
+    fx_name: String,
+    creator_id: String,
+    source_id: String,
+    recorder: String,
+    microphone: String,
+}
+
+/// Entrée de l'index UCS (aussi le format des entrées du cache persisté).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UcsIndexEntry {
+    path: String,
+    file_name: String,
+    parent_dir: String,
+    mtime: u64,
+    size: u64,
+    /// Nom conforme `CatID[-UserCategory]_FXName_CreatorID_SourceID_Recorder_Microphone`.
+    is_ucs_named: bool,
+    cat_id: Option<String>,
+    user_category: Option<String>,
+    fx_name: Option<String>,
+    creator_id: Option<String>,
+    source_id: Option<String>,
+    recorder: Option<String>,
+    microphone: Option<String>,
+    /// Au moins une balise `UCS_*` présente dans le fichier (passe métadonnées).
+    has_ucs_tags: bool,
+    /// Le dossier parent ne correspond ni au CatID ni à la catégorie utilisateur du nom.
+    folder_mismatch: bool,
+    /// Balises `UCS_*` et commentaire lus par ffprobe (passe métadonnées).
+    tags: std::collections::BTreeMap<String, String>,
+    /// Dernière erreur de lecture des métadonnées, le cas échéant.
+    metadata_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UcsIndexResult {
+    entries: Vec<UcsIndexEntry>,
+    scanned: usize,
+    metadata_updated: usize,
+    reused: usize,
+    purged: usize,
+}
+
+/// Analyse le nom `CatID[-UserCategory]_FXName_CreatorID_SourceID_Recorder_Microphone.ext`.
+/// Renvoie None si le nom ne comporte pas exactement 6 champs `_` non vides.
+fn parse_ucs_file_name(file_name: &str) -> Option<UcsNameParts> {
+    let stem = Path::new(file_name).file_stem()?.to_string_lossy().to_string();
+    let parts: Vec<&str> = stem.split('_').collect();
+    if parts.len() != 6 || parts.iter().any(|p| p.trim().is_empty()) {
+        return None;
+    }
+    let (cat_id, user_category) = match parts[0].split_once('-') {
+        Some((cat, user)) => (cat.to_string(), Some(user.to_string())),
+        None => (parts[0].to_string(), None),
+    };
+    Some(UcsNameParts {
+        cat_id,
+        user_category,
+        fx_name: parts[1].to_string(),
+        creator_id: parts[2].to_string(),
+        source_id: parts[3].to_string(),
+        recorder: parts[4].to_string(),
+        microphone: parts[5].to_string(),
+    })
+}
+
+/// Passe rapide : parcours récursif des racines et stat (mtime, size) de
+/// chaque fichier audio. Mêmes exclusions que `scan_files` (dossiers cachés,
+/// « peaks », liens symboliques non suivis, résultats partiels).
+fn scan_audio_files(roots: &[String]) -> Vec<(String, u64, u64)> {
+    let mut out: Vec<(String, u64, u64)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stack: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue; // racine disparue ou illisible : ignorée
+        };
+        if meta.is_file() {
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let key = path.to_string_lossy().to_lowercase();
+            if AUDIO_EXTENSIONS.contains(&ext.as_str()) && seen.insert(key) {
+                if let Some((mtime, size)) = source_meta(&path.to_string_lossy()) {
+                    out.push((path.to_string_lossy().to_string(), mtime, size));
+                }
+            }
+            continue;
+        }
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&path) else {
+            continue; // sous-dossier illisible : résultat partiel
+        };
+        for entry in read_dir.flatten() {
+            let child = entry.path();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with('.') || name == "peaks" {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(ft) if ft.is_dir() => stack.push(child),
+                Ok(ft) if ft.is_file() => stack.push(child),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Passe métadonnées : balises `UCS_*` (TXXX ID3, Vorbis comments, RIFF INFO…)
+/// et commentaire, lus via ffprobe sur les tags du format et du flux audio.
+fn probe_ucs_tags(path: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let v = run_ffprobe(path)?;
+    let mut tags = std::collections::BTreeMap::new();
+    let mut collect = |value: &serde_json::Value| {
+        if let Some(map) = value.as_object() {
+            for (key, val) in map {
+                if let Some(s) = val.as_str() {
+                    let upper = key.to_ascii_uppercase();
+                    if upper.starts_with("UCS_") || upper == "COMMENT" {
+                        tags.insert(key.clone(), s.to_string());
+                    }
+                }
+            }
+        }
+    };
+    collect(&v["format"]["tags"]);
+    if let Some(stream) = v["streams"].as_array().and_then(|a| a.first()) {
+        collect(&stream["tags"]);
+    }
+    Ok(tags)
+}
+
+/// Chemin du cache JSON dans le dossier de données applicatives Tauri.
+fn ucs_index_cache_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("dossier de données applicatives introuvable : {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("création du dossier de données impossible : {e}"))?;
+    Ok(dir.join("ucs_index.json"))
+}
+
+type UcsCache = std::collections::HashMap<String, UcsIndexEntry>;
+
+fn load_ucs_cache(path: &Path) -> UcsCache {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Écriture atomique : fichier temporaire puis renommage.
+fn save_ucs_cache(path: &Path, cache: &UcsCache) -> Result<(), String> {
+    let json = serde_json::to_string(cache)
+        .map_err(|e| format!("sérialisation de l'index impossible : {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("écriture de l'index impossible : {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("remplacement de l'index impossible : {e}"))
+}
+
+fn index_ucs_impl(
+    app: tauri::AppHandle,
+    roots: Vec<String>,
+    reindex: bool,
+) -> Result<UcsIndexResult, String> {
+    let cache_path = ucs_index_cache_path(&app)?;
+    let mut cache = load_ucs_cache(&cache_path);
+
+    // Passe rapide : stat de tous les fichiers audio des racines.
+    let files = scan_audio_files(&roots);
+    let seen: std::collections::HashSet<String> =
+        files.iter().map(|(p, _, _)| p.clone()).collect();
+
+    // Purge des entrées dont le fichier a disparu.
+    let before = cache.len();
+    cache.retain(|path, _| seen.contains(path));
+    let purged = before - cache.len();
+
+    let mut entries: Vec<UcsIndexEntry> = Vec::new();
+    let mut metadata_updated = 0;
+    let mut reused = 0;
+    for (path, mtime, size) in files {
+        let cached = cache.get(&path).cloned();
+        let entry = match cached {
+            // Entrée valide : mtime/size identiques et dernière lecture OK.
+            Some(e) if !reindex && e.mtime == mtime && e.size == size && e.metadata_error.is_none() => {
+                reused += 1;
+                e
+            }
+            _ => {
+                metadata_updated += 1;
+                let file_name = Path::new(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let parent_dir = Path::new(&path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut entry = UcsIndexEntry {
+                    path: path.clone(),
+                    file_name: file_name.clone(),
+                    parent_dir: parent_dir.clone(),
+                    mtime,
+                    size,
+                    ..Default::default()
+                };
+                // Découpage du nom UCS et drapeaux de cohérence du nom/dossier.
+                if let Some(parts) = parse_ucs_file_name(&file_name) {
+                    entry.is_ucs_named = true;
+                    entry.folder_mismatch = {
+                        let folder = Path::new(&parent_dir)
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        let cat = parts.cat_id.to_lowercase();
+                        let user = parts
+                            .user_category
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase();
+                        !folder.is_empty() && folder != cat && folder != user
+                    };
+                    entry.cat_id = Some(parts.cat_id);
+                    entry.user_category = parts.user_category;
+                    entry.fx_name = Some(parts.fx_name);
+                    entry.creator_id = Some(parts.creator_id);
+                    entry.source_id = Some(parts.source_id);
+                    entry.recorder = Some(parts.recorder);
+                    entry.microphone = Some(parts.microphone);
+                }
+                // Passe métadonnées (ffprobe) : nouvelles/modifiées uniquement.
+                match probe_ucs_tags(&path) {
+                    Ok(tags) => {
+                        entry.has_ucs_tags = tags
+                            .keys()
+                            .any(|k| k.to_ascii_uppercase().starts_with("UCS_"));
+                        entry.tags = tags;
+                    }
+                    Err(e) => entry.metadata_error = Some(e),
+                }
+                entry
+            }
+        };
+        cache.insert(path, entry.clone());
+        entries.push(entry);
+    }
+    entries.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+
+    save_ucs_cache(&cache_path, &cache)?;
+    Ok(UcsIndexResult {
+        scanned: entries.len(),
+        entries,
+        metadata_updated,
+        reused,
+        purged,
+    })
+}
+
+/// Indexe les sources UCS d'une racine (ou de plusieurs chemins fournis), avec
+/// cache persistant : seules les entrées nouvelles ou modifiées (mtime/size)
+/// subissent la passe métadonnées ffprobe. `reindex` force la passe métadonnées
+/// sur toutes les entrées.
+#[tauri::command]
+async fn index_ucs(
+    app: tauri::AppHandle,
+    roots: Vec<String>,
+    reindex: Option<bool>,
+) -> Result<UcsIndexResult, String> {
+    tauri::async_runtime::spawn_blocking(move || index_ucs_impl(app, roots, reindex.unwrap_or(false)))
+        .await
+        .map_err(|e| format!("tâche interrompue : {e}"))?
+}
+
 /// WebView2 masque les deviceIds des périphériques de sortie tant qu'aucune
 /// permission micro n'a été accordée à l'origine. Sur une machine sans
 /// périphérique d'entrée, Chromium ne déclenche jamais la demande (getUserMedia
@@ -1726,6 +2027,7 @@ pub fn run() {
             rename_source,
             copy_source,
             read_source_tags,
+            index_ucs,
             open_url
         ])
         .run(tauri::generate_context!())

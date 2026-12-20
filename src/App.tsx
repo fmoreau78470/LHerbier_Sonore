@@ -155,6 +155,14 @@ export default function App() {
     [loadFile, metadata],
   );
 
+  /** « Ouvrir dans l'atelier » depuis la recherche UCS : charger le fichier. */
+  const handleOpenInWorkshop = useCallback(
+    (path: string) => {
+      void loadFile(path);
+    },
+    [loadFile],
+  );
+
   const registerPlayPause = useCallback((fn: (() => void) | null) => {
     playPauseRef.current = fn;
   }, []);
@@ -225,12 +233,14 @@ export default function App() {
       />
       <div className="flex flex-1 min-h-0 gap-3 p-3">
         <FileList
+          ucsRoot={ucsRoot}
           selectedPath={metadata?.filePath ?? null}
           processedPaths={processedFiles}
           onSelect={onSelectFile}
           onUnmarkProcessed={unmarkProcessed}
           onClearProcessed={clearProcessed}
           onListEmpty={clearPlayback}
+          onOpenInWorkshop={handleOpenInWorkshop}
           registerRefresh={(fn) => {
             refreshRef.current = fn;
           }}

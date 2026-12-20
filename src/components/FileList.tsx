@@ -3,11 +3,47 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type { FileEntry } from '../types';
+import UcsSearchPanel from './UcsSearchPanel';
 
 const AUDIO_EXTENSIONS = new Set(['wav', 'flac', 'mp3', 'aiff', 'aif', 'aifc', 'ogg', 'm4a']);
 
 const ROOTS_KEY = 'herbier.roots';
 const EXTRA_FILES_KEY = 'herbier.extraFiles';
+
+type PanelMode = 'import' | 'search';
+
+interface PanelModeSelectorProps {
+  mode: PanelMode;
+  onChange: (mode: PanelMode) => void;
+}
+
+/** Sélecteur discret des deux vues exclusives du panneau de gauche. */
+function PanelModeSelector({ mode, onChange }: PanelModeSelectorProps) {
+  return (
+    <div className="flex gap-1 rounded-lg p-0.5" style={{ background: 'var(--bg-input)' }} role="group" aria-label="Vue du panneau de gauche">
+      {(
+        [
+          ['import', 'Import'],
+          ['search', 'Recherche UCS'],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          className="flex-1 px-2 py-1 rounded-md text-xs"
+          style={{
+            background: mode === key ? 'var(--accent-soft)' : 'transparent',
+            color: mode === key ? 'var(--accent-strong)' : 'var(--text-faint)',
+          }}
+          aria-pressed={mode === key}
+          onClick={() => onChange(key)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Liste de chaînes mémorisée dans le stockage local (tolérante aux erreurs). */
 function loadSavedStrings(key: string): string[] {
@@ -57,6 +93,8 @@ function mergePaths(current: string[], added: string[]): string[] {
 }
 
 interface FileListProps {
+  /** Racine UCS des Paramètres, utilisée par la vue Recherche UCS. */
+  ucsRoot: string;
   selectedPath: string | null;
   /** Sources déjà exportées (marqueur « traité »). */
   processedPaths?: string[];
@@ -71,9 +109,12 @@ interface FileListProps {
   /** Plus aucun fichier visible (tout effacé, dernier dossier retiré…) :
    *  la zone de lecture doit se vider. */
   onListEmpty?: () => void;
+  /** « Ouvrir dans l'atelier » depuis la recherche UCS : charger le fichier. */
+  onOpenInWorkshop?: (path: string) => void;
 }
 
 export default function FileList({
+  ucsRoot,
   selectedPath,
   processedPaths,
   onSelect,
@@ -81,7 +122,9 @@ export default function FileList({
   onClearProcessed,
   registerRefresh,
   onListEmpty,
+  onOpenInWorkshop,
 }: FileListProps) {
+  const [panelMode, setPanelMode] = useState<PanelMode>('import');
   // Dossiers déposés (mémorisés, re-balayés au démarrage) et fichiers audio
   // isolés déposés en direct (mémorisés tels quels).
   const [roots, setRoots] = useState<string[]>(() => loadSavedStrings(ROOTS_KEY));
@@ -301,8 +344,24 @@ export default function FileList({
     );
   };
 
+  if (panelMode === 'search') {
+    return (
+      <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
+        <PanelModeSelector mode={panelMode} onChange={setPanelMode} />
+        <UcsSearchPanel
+          ucsRoot={ucsRoot}
+          onOpenInWorkshop={(path) => {
+            setPanelMode('import');
+            onOpenInWorkshop?.(path);
+          }}
+        />
+      </aside>
+    );
+  }
+
   return (
     <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
+      <PanelModeSelector mode={panelMode} onChange={setPanelMode} />
       <div className="flex items-baseline justify-between">
         <span className="label">Fichiers</span>
         <span className="flex items-baseline gap-2">
