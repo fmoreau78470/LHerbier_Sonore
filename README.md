@@ -182,6 +182,11 @@ Sur une machine sans droits administrateur, Node peut être posé en zip sans in
 
 ## Journal des évolutions
 
+### 0.2.1 — Recherche UCS : effacement individuel et global des filtres (23 décembre 2026)
+
+- **Bouton `×` par filtre** (`UcsSearchPanel.tsx`) : chacun des 6 filtres (CatID, Catégorie, Microphone, Location, SourceID, MicPerspective) affiche un bouton `×` à droite du champ dès qu'il contient une valeur. Un clic vide ce seul filtre et met à jour immédiatement les résultats, sans toucher aux autres filtres ni à la requête texte.
+- **Bouton « Effacer les filtres »** (`UcsSearchPanel.tsx`) : visible sur la ligne des compteurs `Indexés / Filtrés` dès qu'au moins un des 6 filtres est renseigné (`hasActiveFilters`). Un clic réinitialise les 6 filtres en un clic, sans toucher à la recherche texte (`query`) ni à l'index. Le bouton appelle aussi `suspendAutoPlay()` pour cohérence avec `updateFilter`.
+
 ### 0.2.0 — Recherche UCS avec index persistant, panneau redimensionnable (20 décembre 2026)
 
 - **Index UCS en cache avec chargement instantané** (`src-tauri/src/lib.rs`, `UcsSearchPanel.tsx`) : le panneau de recherche UCS ne rescanne plus les dossiers à chaque ouverture. Au montage, le cache `ucs_index.json` est lu via la nouvelle commande légère `load_ucs_index` (tri par chemin, liste vide si absent ou illisible) — **aucun appel à ffprobe** tant que le cache est valide. L'indexation complète (`index_ucs`) n'a lieu automatiquement que si le cache est vide ; sinon seul le bouton « Réindexer » la relance. L'écriture du cache est protégée par un **mutex** (`UCS_INDEX_LOCK`) qui sérialise lecture, scan et écriture, et les fichiers temporaires ont des **noms uniques** (PID + timestamp nanoseconde + compteur atomique `UCS_TMP_COUNTER`) pour éviter les collisions entre appels concurrents. Le dossier parent du cache est recréé systématiquement avant écriture.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type { AudioMetadata } from '../types';
@@ -93,7 +93,7 @@ function normalizeEntry(raw: RawUcsIndexEntry): UcsSearchEntry {
   return {
     path: raw.path,
     fileName: raw.fileName || baseName(raw.path),
-    catId: raw.catId,
+    catId: cleanTag(tagValue(tags, 'UCS_CATID')) || raw.catId,
     userCategory: raw.userCategory,
     categoryFr: cleanTag(tagValue(tags, 'UCS_CATEGORY')),
     subCategoryFr: cleanTag(tagValue(tags, 'UCS_SUBCATEGORY')),
@@ -151,23 +151,76 @@ function toQuickFilters(values: FilterText): QuickFilters {
   };
 }
 
+interface FilterOptions {
+  catId: string[];
+  category: string[];
+  microphone: string[];
+  location: string[];
+  sourceId: string[];
+  micPerspective: string[];
+}
+
+function distinctSorted(values: Array<string | undefined>): string[] {
+  const set = new Set<string>();
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
+/** Valeurs distinctes déjà présentes dans l'index, pour les suggestions. */
+function deriveFilterOptions(entries: UcsSearchEntry[]): FilterOptions {
+  return {
+    catId: distinctSorted(entries.map((e) => e.catId)),
+    category: distinctSorted(
+      entries.flatMap((e) => [e.catId, e.userCategory, e.categoryFr, e.subCategoryFr]),
+    ),
+    microphone: distinctSorted(entries.map((e) => e.microphone)),
+    location: distinctSorted(entries.map((e) => e.location)),
+    sourceId: distinctSorted(entries.map((e) => e.sourceId)),
+    micPerspective: distinctSorted(entries.map((e) => e.micPerspective)),
+  };
+}
+
 interface FilterInputProps {
   label: string;
   value: string;
   placeholder: string;
+  options: string[];
   onChange: (value: string) => void;
 }
 
-function FilterInput({ label, value, placeholder, onChange }: FilterInputProps) {
+function FilterInput({ label, value, placeholder, options, onChange }: FilterInputProps) {
+  const listId = useId();
   return (
     <label className="block min-w-0">
       <span className="label mb-1">{label}</span>
-      <input
-        className="input px-2 py-1 text-xs"
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-      />
+      <div className="relative">
+        <input
+          className="input px-2 py-1 text-xs w-full pr-6"
+          value={value}
+          placeholder={placeholder}
+          list={listId}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        {value && (
+          <button
+            type="button"
+            className="absolute right-1 top-1/2 -translate-y-1/2 text-[10px] px-1 py-0.5 rounded hover:bg-[var(--bg-input)]"
+            style={{ color: 'var(--text-faint)' }}
+            title="Effacer ce filtre"
+            onClick={() => onChange('')}
+          >
+            ×
+          </button>
+        )}
+      </div>
+      <datalist id={listId}>
+        {options.map((option) => (
+          <option key={option} value={option} />
+        ))}
+      </datalist>
     </label>
   );
 }
@@ -212,6 +265,11 @@ export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop, active 
   autoPlayRef.current = autoPlay;
 
   const quickFilters = useMemo(() => toQuickFilters(filterText), [filterText]);
+  const hasActiveFilters = useMemo(
+    () => Object.values(filterText).some((value) => value.trim() !== ''),
+    [filterText],
+  );
+  const filterOptions = useMemo(() => deriveFilterOptions(entries), [entries]);
   const filteredEntries = useMemo(
     () => filterUcsIndex(entries, query, quickFilters),
     [entries, query, quickFilters],
@@ -518,9 +576,24 @@ export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop, active 
         </button>
       </div>
 
-      <div className="flex items-center justify-between text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
-        <span>Indexés : {entries.length}</span>
-        <span>Filtrés : {filteredEntries.length}</span>
+      <div className="flex items-center justify-between gap-2 text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
+        <div className="flex items-center gap-3">
+          <span>Indexés : {entries.length}</span>
+          <span>Filtrés : {filteredEntries.length}</span>
+        </div>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            className="btn text-[10px] px-1.5 py-0.5 shrink-0"
+            style={{ color: 'var(--text-faint)' }}
+            onClick={() => {
+              suspendAutoPlay();
+              setFilterText({ ...EMPTY_FILTER_TEXT });
+            }}
+          >
+            Effacer les filtres
+          </button>
+        )}
       </div>
 
       <input
@@ -536,36 +609,42 @@ export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop, active 
           label="CatID"
           value={filterText.catId}
           placeholder="ex. AMB"
+          options={filterOptions.catId}
           onChange={(value) => updateFilter('catId', value)}
         />
         <FilterInput
           label="Catégorie"
           value={filterText.category}
           placeholder="ex. Ambiance"
+          options={filterOptions.category}
           onChange={(value) => updateFilter('category', value)}
         />
         <FilterInput
           label="Microphone"
           value={filterText.microphone}
           placeholder="Modèle"
+          options={filterOptions.microphone}
           onChange={(value) => updateFilter('microphone', value)}
         />
         <FilterInput
           label="Location"
           value={filterText.location}
           placeholder="Lieu"
+          options={filterOptions.location}
           onChange={(value) => updateFilter('location', value)}
         />
         <FilterInput
           label="SourceID"
           value={filterText.sourceId}
           placeholder="Projet"
+          options={filterOptions.sourceId}
           onChange={(value) => updateFilter('sourceId', value)}
         />
         <FilterInput
           label="MicPerspective"
           value={filterText.micPerspective}
           placeholder="Proche, moyenne…"
+          options={filterOptions.micPerspective}
           onChange={(value) => updateFilter('micPerspective', value)}
         />
       </div>
