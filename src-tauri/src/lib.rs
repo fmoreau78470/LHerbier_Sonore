@@ -1808,6 +1808,13 @@ fn ucs_index_cache_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 type UcsCache = std::collections::HashMap<String, UcsIndexEntry>;
 
+/// Sérialise l'accès au cache UCS (lecture + scan + écriture) : deux appels
+/// concurrents à `index_ucs` ne doivent pas partager le même fichier `.tmp`.
+static UCS_INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Compteur atomique pour des noms de fichiers temporaires uniques.
+static UCS_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn load_ucs_cache(path: &Path) -> UcsCache {
     std::fs::read_to_string(path)
         .ok()
@@ -1815,11 +1822,26 @@ fn load_ucs_cache(path: &Path) -> UcsCache {
         .unwrap_or_default()
 }
 
-/// Écriture atomique : fichier temporaire puis renommage.
+/// Écriture atomique : fichier temporaire unique puis renommage.
+/// Le dossier parent est créé sistematiquement (il peut avoir été supprimé
+/// entre deux appels). Le nom `.tmp` inclut PID + timestamp + compteur pour
+/// éviter toute collision entre appels concurrents.
 fn save_ucs_cache(path: &Path, cache: &UcsCache) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("création du dossier de l'index impossible : {e}"))?;
+    }
     let json = serde_json::to_string(cache)
         .map_err(|e| format!("sérialisation de l'index impossible : {e}"))?;
-    let tmp = path.with_extension("json.tmp");
+    let pid = std::process::id();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let counter = UCS_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".ucs_index_{pid}_{stamp}_{counter}.tmp"
+    ));
     std::fs::write(&tmp, json).map_err(|e| format!("écriture de l'index impossible : {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("remplacement de l'index impossible : {e}"))
 }
@@ -1829,6 +1851,9 @@ fn index_ucs_impl(
     roots: Vec<String>,
     reindex: bool,
 ) -> Result<UcsIndexResult, String> {
+    let _guard = UCS_INDEX_LOCK
+        .lock()
+        .map_err(|e| format!("verrou de l'index UCS empoisonné : {e}"))?;
     let cache_path = ucs_index_cache_path(&app)?;
     let mut cache = load_ucs_cache(&cache_path);
 
@@ -1938,6 +1963,21 @@ async fn index_ucs(
         .map_err(|e| format!("tâche interrompue : {e}"))?
 }
 
+/// Lecture légère du cache UCS existant, sans rescanner les dossiers ni
+/// appeler ffprobe. Retourne les `entries` triées par chemin, ou une liste
+/// vide si le cache n'existe pas encore ou est illisible.
+#[tauri::command]
+fn load_ucs_index(app: tauri::AppHandle) -> Result<Vec<UcsIndexEntry>, String> {
+    let _guard = UCS_INDEX_LOCK
+        .lock()
+        .map_err(|e| format!("verrou de l'index UCS empoisonné : {e}"))?;
+    let cache_path = ucs_index_cache_path(&app)?;
+    let cache = load_ucs_cache(&cache_path);
+    let mut entries: Vec<UcsIndexEntry> = cache.into_values().collect();
+    entries.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    Ok(entries)
+}
+
 /// WebView2 masque les deviceIds des périphériques de sortie tant qu'aucune
 /// permission micro n'a été accordée à l'origine. Sur une machine sans
 /// périphérique d'entrée, Chromium ne déclenche jamais la demande (getUserMedia
@@ -2028,6 +2068,7 @@ pub fn run() {
             copy_source,
             read_source_tags,
             index_ucs,
+            load_ucs_index,
             open_url
         ])
         .run(tauri::generate_context!())

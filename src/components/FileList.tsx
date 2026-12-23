@@ -344,135 +344,141 @@ export default function FileList({
     );
   };
 
-  if (panelMode === 'search') {
-    return (
-      <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
-        <PanelModeSelector mode={panelMode} onChange={setPanelMode} />
+  return (
+    <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
+      <PanelModeSelector mode={panelMode} onChange={setPanelMode} />
+      {/* Les deux vues restent montées en permanence : l'onglet inactif est
+          masqué (display: none) pour préserver recherche, filtres et résultats. */}
+      <div
+        className="flex flex-col gap-3 flex-1 min-h-0"
+        style={panelMode === 'import' ? undefined : { display: 'none' }}
+      >
+        <div className="flex items-baseline justify-between">
+          <span className="label">Fichiers</span>
+          <span className="flex items-baseline gap-2">
+            {files.some((f) =>
+              (processedPaths ?? []).some((p) => p.toLowerCase() === f.path.toLowerCase()),
+            ) &&
+              onClearProcessed && (
+                <button
+                  type="button"
+                  className="text-xs px-1.5 py-0.5 rounded-md"
+                  style={{ color: 'var(--text-faint)' }}
+                  title="Réinitialiser l'indicateur d'archivage de tous les fichiers marqués"
+                  onClick={onClearProcessed}
+                >
+                  Effacer ✓
+                </button>
+              )}
+            {files.length > 0 && (
+              <span className="text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
+                {files.length}
+              </span>
+            )}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className="px-3 py-3 rounded-lg text-xs leading-relaxed text-center w-full"
+          style={{
+            border: `1.5px dashed ${dragOver ? 'var(--accent-strong)' : 'var(--border)'}`,
+            color: dragOver ? 'var(--accent-strong)' : 'var(--text-faint)',
+            transition: 'border-color 0.15s ease, color 0.15s ease',
+          }}
+          title="Choisir des dossiers à balayer"
+          onClick={() => void pickRoots()}
+        >
+          {dragOver
+            ? 'Déposez pour ajouter au balayage'
+            : 'Cliquez pour choisir un ou plusieurs dossiers, ou glissez-les ici (WAV, FLAC, MP3, AIFF, OGG, M4A) — tout le contenu est balayé et listé.'}
+        </button>
+
+        {scanning && (
+          <p className="text-xs" style={{ color: 'var(--text-soft)' }}>
+            Balayage des dossiers…
+          </p>
+        )}
+        {error && (
+          <p className="text-xs" style={{ color: 'var(--danger)' }}>
+            {error}
+          </p>
+        )}
+
+        {roots.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {roots.map((root) => (
+              <span
+                key={root}
+                className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs"
+                style={{ background: 'var(--bg-elev)', color: 'var(--text-soft)' }}
+                title={root}
+              >
+                <span className="max-w-[10rem] truncate">{baseName(root) || root}</span>
+                <button
+                  type="button"
+                  className="px-1 rounded-full"
+                  style={{ color: 'var(--text-faint)' }}
+                  title="Retirer ce dossier du balayage"
+                  onClick={() => removeRoot(root)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              className="text-xs px-1.5 py-0.5 rounded-full"
+              style={{ color: 'var(--text-faint)' }}
+              title="Vider la liste des fichiers"
+              onClick={clearAll}
+            >
+              Tout effacer
+            </button>
+          </div>
+        )}
+
+        <ul className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto">
+          {groups.map((group) => (
+            <Fragment key={group.dir.toLowerCase()}>
+              <li
+                className="sticky top-0 z-10 flex items-baseline gap-2 px-2 pt-1.5 pb-1 text-xs truncate"
+                style={{
+                  background: 'var(--bg-elev)',
+                  color: 'var(--text-soft)',
+                  borderBottom: '1px solid var(--border)',
+                }}
+                title={group.dir}
+              >
+                <span className="truncate">{baseName(group.dir) || group.dir}</span>
+                <span className="tabular-nums" style={{ color: 'var(--text-faint)' }}>
+                  {group.files.length}
+                </span>
+              </li>
+              {group.files.map(renderFile)}
+            </Fragment>
+          ))}
+          {!scanning && files.length === 0 && roots.length > 0 && (
+            <li className="px-2 py-1 text-xs" style={{ color: 'var(--text-faint)' }}>
+              Aucun fichier audio trouvé dans les dossiers déposés.
+            </li>
+          )}
+        </ul>
+      </div>
+
+      <div
+        className="flex flex-col gap-3 flex-1 min-h-0"
+        style={panelMode === 'search' ? undefined : { display: 'none' }}
+      >
         <UcsSearchPanel
           ucsRoot={ucsRoot}
+          active={panelMode === 'search'}
           onOpenInWorkshop={(path) => {
             setPanelMode('import');
             onOpenInWorkshop?.(path);
           }}
         />
-      </aside>
-    );
-  }
-
-  return (
-    <aside className="flex flex-col gap-3 w-72 shrink-0 p-3 panel">
-      <PanelModeSelector mode={panelMode} onChange={setPanelMode} />
-      <div className="flex items-baseline justify-between">
-        <span className="label">Fichiers</span>
-        <span className="flex items-baseline gap-2">
-          {files.some((f) =>
-            (processedPaths ?? []).some((p) => p.toLowerCase() === f.path.toLowerCase()),
-          ) &&
-            onClearProcessed && (
-              <button
-                type="button"
-                className="text-xs px-1.5 py-0.5 rounded-md"
-                style={{ color: 'var(--text-faint)' }}
-                title="Réinitialiser l'indicateur d'archivage de tous les fichiers marqués"
-                onClick={onClearProcessed}
-              >
-                Effacer ✓
-              </button>
-            )}
-          {files.length > 0 && (
-            <span className="text-xs tabular-nums" style={{ color: 'var(--text-faint)' }}>
-              {files.length}
-            </span>
-          )}
-        </span>
       </div>
-
-      <button
-        type="button"
-        className="px-3 py-3 rounded-lg text-xs leading-relaxed text-center w-full"
-        style={{
-          border: `1.5px dashed ${dragOver ? 'var(--accent-strong)' : 'var(--border)'}`,
-          color: dragOver ? 'var(--accent-strong)' : 'var(--text-faint)',
-          transition: 'border-color 0.15s ease, color 0.15s ease',
-        }}
-        title="Choisir des dossiers à balayer"
-        onClick={() => void pickRoots()}
-      >
-        {dragOver
-          ? 'Déposez pour ajouter au balayage'
-          : 'Cliquez pour choisir un ou plusieurs dossiers, ou glissez-les ici (WAV, FLAC, MP3, AIFF, OGG, M4A) — tout le contenu est balayé et listé.'}
-      </button>
-
-      {scanning && (
-        <p className="text-xs" style={{ color: 'var(--text-soft)' }}>
-          Balayage des dossiers…
-        </p>
-      )}
-      {error && (
-        <p className="text-xs" style={{ color: 'var(--danger)' }}>
-          {error}
-        </p>
-      )}
-
-      {roots.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {roots.map((root) => (
-            <span
-              key={root}
-              className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs"
-              style={{ background: 'var(--bg-elev)', color: 'var(--text-soft)' }}
-              title={root}
-            >
-              <span className="max-w-[10rem] truncate">{baseName(root) || root}</span>
-              <button
-                type="button"
-                className="px-1 rounded-full"
-                style={{ color: 'var(--text-faint)' }}
-                title="Retirer ce dossier du balayage"
-                onClick={() => removeRoot(root)}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          <button
-            type="button"
-            className="text-xs px-1.5 py-0.5 rounded-full"
-            style={{ color: 'var(--text-faint)' }}
-            title="Vider la liste des fichiers"
-            onClick={clearAll}
-          >
-            Tout effacer
-          </button>
-        </div>
-      )}
-
-      <ul className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto">
-        {groups.map((group) => (
-          <Fragment key={group.dir.toLowerCase()}>
-            <li
-              className="sticky top-0 z-10 flex items-baseline gap-2 px-2 pt-1.5 pb-1 text-xs truncate"
-              style={{
-                background: 'var(--bg-elev)',
-                color: 'var(--text-soft)',
-                borderBottom: '1px solid var(--border)',
-              }}
-              title={group.dir}
-            >
-              <span className="truncate">{baseName(group.dir) || group.dir}</span>
-              <span className="tabular-nums" style={{ color: 'var(--text-faint)' }}>
-                {group.files.length}
-              </span>
-            </li>
-            {group.files.map(renderFile)}
-          </Fragment>
-        ))}
-        {!scanning && files.length === 0 && roots.length > 0 && (
-          <li className="px-2 py-1 text-xs" style={{ color: 'var(--text-faint)' }}>
-            Aucun fichier audio trouvé dans les dossiers déposés.
-          </li>
-        )}
-      </ul>
     </aside>
   );
 }

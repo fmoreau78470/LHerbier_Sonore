@@ -177,13 +177,15 @@ interface UcsSearchPanelProps {
   ucsRoot?: string;
   /** « Ouvrir dans l'atelier » : charger le fichier dans le lecteur principal. */
   onOpenInWorkshop?: (path: string) => void;
+  /** false quand le panneau est masqué (onglet Import) : coupe la pré-écoute. */
+  active?: boolean;
 }
 
 /**
  * Recherche dans l'index UCS et pré-écoute autonome des résultats filtrés.
  * Toute lecture est déclenchée par un bouton : la frappe ne lance jamais de lecture.
  */
-export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop }: UcsSearchPanelProps) {
+export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop, active = true }: UcsSearchPanelProps) {
   const [entries, setEntries] = useState<UcsSearchEntry[]>([]);
   const [indexing, setIndexing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -260,9 +262,28 @@ export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop }: UcsSe
     };
   }, []);
 
+  // Au montage : afficher immédiatement le cache `ucs_index.json` via
+  // load_ucs_index, sans rescanner les dossiers. index_ucs n'est déclenché
+  // automatiquement que si le cache est vide (ou illisible) ; sinon seul le
+  // bouton « Réindexer » relance le scan.
   useEffect(() => {
-    void runIndex(false);
+    const request = ++indexRequestRef.current;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cached = await invoke<RawUcsIndexEntry[]>('load_ucs_index');
+        if (cancelled || request !== indexRequestRef.current) return;
+        const normalized = cached.map(normalizeEntry);
+        setEntries(normalized);
+        setError(null);
+        if (normalized.length > 0) return;
+      } catch {
+        // Cache illisible : on retombe sur une indexation complète.
+      }
+      if (!cancelled && request === indexRequestRef.current) void runIndex(false);
+    })();
     return () => {
+      cancelled = true;
       indexRequestRef.current += 1;
     };
   }, [runIndex]);
@@ -317,6 +338,11 @@ export default function UcsSearchPanel({ ucsRoot = '', onOpenInWorkshop }: UcsSe
     setCurrentPath(null);
     setPlaying(false);
   }, []);
+
+  // Panneau masqué (onglet Import) : coupe simplement la pré-écoute.
+  useEffect(() => {
+    if (!active) stopPlayback();
+  }, [active, stopPlayback]);
 
   useEffect(() => {
     if (currentPath && !entries.some((entry) => entry.path === currentPath)) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import Header from './components/Header';
 import FileList from './components/FileList';
@@ -12,6 +12,24 @@ import { formatDuration } from './utils/ucsHelpers';
 type Theme = 'dark' | 'light';
 
 const AIFF_EXTENSIONS = new Set(['aiff', 'aif', 'aifc']);
+
+/** Panneau de gauche redimensionnable (poignée entre la liste et le lecteur). */
+const LEFT_PANEL_MIN = 240;
+const LEFT_PANEL_DEFAULT = 288; // w-72
+const LEFT_PANEL_MAX = 520;
+const LEFT_PANEL_STORAGE_KEY = 'herbier.leftPanelWidth';
+
+/** Largeur maximale actuelle : plafonnée à 520 px et 45 % de la fenêtre. */
+function leftPanelMax(): number {
+  return Math.max(LEFT_PANEL_MIN, Math.min(LEFT_PANEL_MAX, window.innerWidth * 0.45));
+}
+
+/** Largeur mémorisée, bornée entre le minimum et le maximum currents. */
+function loadLeftPanelWidth(): number {
+  const stored = Number(localStorage.getItem(LEFT_PANEL_STORAGE_KEY));
+  const value = Number.isFinite(stored) && stored > 0 ? stored : LEFT_PANEL_DEFAULT;
+  return Math.min(Math.max(value, LEFT_PANEL_MIN), leftPanelMax());
+}
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(
@@ -64,6 +82,11 @@ export default function App() {
   const playRef = useRef<(() => void) | null>(null);
   /** Tentatives de réparation du graphe audio déjà effectuées. */
   const recoveryCountRef = useRef(0);
+
+  /** Largeur du panneau de gauche (persistée dans localStorage). */
+  const [leftPanelWidth, setLeftPanelWidth] = useState(loadLeftPanelWidth);
+  /** Glisser en cours : position de départ et largeur d'origine. */
+  const leftPanelDrag = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -223,6 +246,42 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const onLeftPanelPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    leftPanelDrag.current = { startX: e.clientX, startWidth: leftPanelWidth };
+    // Pas de sélection de texte ni de curseur parasite pendant le glisser.
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+  };
+
+  const onLeftPanelPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = leftPanelDrag.current;
+    if (!drag) return;
+    const next = drag.startWidth + e.clientX - drag.startX;
+    setLeftPanelWidth(Math.min(Math.max(next, LEFT_PANEL_MIN), leftPanelMax()));
+  };
+
+  const endLeftPanelDrag = (e: ReactPointerEvent<HTMLDivElement>, persist: boolean) => {
+    const drag = leftPanelDrag.current;
+    if (!drag) return;
+    leftPanelDrag.current = null;
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    const next = Math.min(
+      Math.max(drag.startWidth + e.clientX - drag.startX, LEFT_PANEL_MIN),
+      leftPanelMax(),
+    );
+    setLeftPanelWidth(next);
+    if (persist) {
+      try {
+        localStorage.setItem(LEFT_PANEL_STORAGE_KEY, String(next));
+      } catch {
+        // Stockage indisponible : la largeur restera valable pour la session.
+      }
+    }
+  };
+
   return (
     <div className="flex flex-col h-full">
       <Header
@@ -232,19 +291,37 @@ export default function App() {
         onOpenHelp={() => setHelpOpen(true)}
       />
       <div className="flex flex-1 min-h-0 gap-3 p-3">
-        <FileList
-          ucsRoot={ucsRoot}
-          selectedPath={metadata?.filePath ?? null}
-          processedPaths={processedFiles}
-          onSelect={onSelectFile}
-          onUnmarkProcessed={unmarkProcessed}
-          onClearProcessed={clearProcessed}
-          onListEmpty={clearPlayback}
-          onOpenInWorkshop={handleOpenInWorkshop}
-          registerRefresh={(fn) => {
-            refreshRef.current = fn;
-          }}
-        />
+        <div className="shrink-0 [&>aside]:w-full" style={{ width: leftPanelWidth }}>
+          <FileList
+            ucsRoot={ucsRoot}
+            selectedPath={metadata?.filePath ?? null}
+            processedPaths={processedFiles}
+            onSelect={onSelectFile}
+            onUnmarkProcessed={unmarkProcessed}
+            onClearProcessed={clearProcessed}
+            onListEmpty={clearPlayback}
+            onOpenInWorkshop={handleOpenInWorkshop}
+            registerRefresh={(fn) => {
+              refreshRef.current = fn;
+            }}
+          />
+        </div>
+        {/* Poignée verticale discrète : redimensionnement horizontal du panneau
+            de gauche (glisser-déposer, borné, largeur persistée). */}
+        <div
+          className="shrink-0 w-[5px] cursor-col-resize flex justify-center"
+          style={{ touchAction: 'none' }}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionner le panneau de gauche"
+          title="Glisser pour redimensionner le panneau de gauche"
+          onPointerDown={onLeftPanelPointerDown}
+          onPointerMove={onLeftPanelPointerMove}
+          onPointerUp={(e) => endLeftPanelDrag(e, true)}
+          onPointerCancel={(e) => endLeftPanelDrag(e, false)}
+        >
+          <div className="w-px" style={{ background: 'var(--border)' }} />
+        </div>
         <main className="flex-1 min-w-0 flex flex-col gap-3">
           {metadata && (
             <div className="px-4 py-2 panel text-sm flex flex-col gap-1">
